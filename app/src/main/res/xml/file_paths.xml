@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="enhanced_exports"
+        path="enhanced_exports/" />
+    <files-path
+        name="enhanced_history"
+        path="enhanced_history/" />
+</paths>

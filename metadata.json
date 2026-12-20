@@ -1,0 +1,6 @@
+{
+  "name": "4K Ultra Enhance",
+  "description": "Offline on-device 2K & 4K video upscaling and enhancement suite with Lanczos upscaling, sharpening, denoising, color grading, before/after comparison, and direct gallery export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
