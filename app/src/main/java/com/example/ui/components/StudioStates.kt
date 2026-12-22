@@ -728,10 +728,17 @@ fun CompletedStudioSection(
         } else {
             "Muted"
         }
-        val fpsLabel = "${result.appliedConfig.targetFrameRate.fps} FPS"
+        val fpsLabel = if (result.appliedConfig.targetFrameRate != com.example.model.ExportFrameRate.FPS_30 &&
+            result.appliedConfig.frameInterpolationMode != com.example.model.FrameInterpolationMode.BLEND
+        ) {
+            "${result.appliedConfig.targetFrameRate.fps} FPS ${result.appliedConfig.frameInterpolationMode.shortLabel}"
+        } else {
+            "${result.appliedConfig.targetFrameRate.fps} FPS"
+        }
         val hwLabel = result.appliedConfig.hardwareMode.shortLabel
+        val videoCodecLabel = result.appliedConfig.effectiveExportVideoCodec().shortLabel
         Text(
-            text = "${VideoMetadataExtractor.formatFileSize(result.outputSizeBytes)}$speedSuffix  •  ${actualContainer.label} ($fpsLabel • $hwLabel • $bitrateLabel • $audioLabel)  •  No Watermark",
+            text = "${VideoMetadataExtractor.formatFileSize(result.outputSizeBytes)}$speedSuffix  •  ${actualContainer.label} ($videoCodecLabel • $fpsLabel • $hwLabel • $bitrateLabel • $audioLabel)  •  No Watermark",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
             textAlign = TextAlign.Center,
@@ -756,12 +763,12 @@ fun CompletedStudioSection(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Configure bitrate, FPS, hardware, audio codec and container prior to saving",
+                        contentDescription = "Configure bitrate, video encoder, FPS, hardware, audio codec and container prior to saving",
                         tint = colors.accentCyan,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Change Export ($fpsLabel • $hwLabel • ${actualContainer.label} • $audioLabel)",
+                        text = "Change Export ($videoCodecLabel • $fpsLabel • $hwLabel • ${actualContainer.label} • $audioLabel)",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.accentCyan,
                         maxLines = 1,

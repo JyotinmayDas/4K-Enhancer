@@ -39,6 +39,7 @@ data class SavedProjectRecord(
     val targetResolutionName: String = TargetResolution.RES_4K.name,
     val hardwareModeName: String = OfflineHardwareMode.GPU.name,
     val targetFps: Int = ExportFrameRate.FPS_30.fps,
+    val frameInterpolationModeName: String = com.example.model.FrameInterpolationMode.OPTICAL_FLOW.name,
     val cinemaLutName: String = CinemaLutPreset.NONE.name,
     val strength: Float = 0.75f,
     val denoiseAmount: Float = 0.30f,
@@ -70,6 +71,11 @@ data class SavedProjectRecord(
         get() = ExportFrameRate.entries.firstOrNull { it.fps == targetFps }
             ?: ExportFrameRate.FPS_30
 
+    val frameInterpolationMode: com.example.model.FrameInterpolationMode
+        get() = com.example.model.FrameInterpolationMode.entries.firstOrNull {
+            it.name == frameInterpolationModeName
+        } ?: com.example.model.FrameInterpolationMode.OPTICAL_FLOW
+
     val cinemaLut: CinemaLutPreset
         get() = CinemaLutPreset.entries.firstOrNull { it.name == cinemaLutName }
             ?: CinemaLutPreset.NONE
@@ -91,6 +97,7 @@ data class SavedProjectRecord(
             cinemaLut = cinemaLut,
             hardwareMode = hardwareMode,
             targetFrameRate = targetFrameRate,
+            frameInterpolationMode = frameInterpolationMode,
             trimRange = TrimRange(startMs = trimStartMs.coerceAtLeast(0L), endMs = trimEndMs),
             playbackSpeed = playbackSpeed.coerceIn(0.25f, 4.0f)
         )
@@ -145,6 +152,7 @@ data class SavedProjectRecord(
                 targetResolutionName = target.name,
                 hardwareModeName = config.hardwareMode.name,
                 targetFps = config.targetFrameRate.fps,
+                frameInterpolationModeName = config.frameInterpolationMode.name,
                 cinemaLutName = config.cinemaLut.name,
                 strength = config.strength,
                 denoiseAmount = config.denoiseAmount,
@@ -273,6 +281,7 @@ class ProjectHistoryStore(private val context: Context) {
         put("targetResolutionName", record.targetResolutionName)
         put("hardwareModeName", record.hardwareModeName)
         put("targetFps", record.targetFps)
+        put("frameInterpolationModeName", record.frameInterpolationModeName)
         put("cinemaLutName", record.cinemaLutName)
         put("strength", record.strength.toDouble())
         put("denoiseAmount", record.denoiseAmount.toDouble())
@@ -317,6 +326,10 @@ class ProjectHistoryStore(private val context: Context) {
             targetResolutionName = obj.optString("targetResolutionName", TargetResolution.RES_4K.name),
             hardwareModeName = obj.optString("hardwareModeName", OfflineHardwareMode.GPU.name),
             targetFps = obj.optInt("targetFps", ExportFrameRate.FPS_30.fps),
+            frameInterpolationModeName = obj.optString(
+                "frameInterpolationModeName",
+                com.example.model.FrameInterpolationMode.OPTICAL_FLOW.name
+            ),
             cinemaLutName = obj.optString("cinemaLutName", CinemaLutPreset.NONE.name),
             strength = obj.optDouble("strength", 0.75).toFloat(),
             denoiseAmount = obj.optDouble("denoiseAmount", 0.30).toFloat(),

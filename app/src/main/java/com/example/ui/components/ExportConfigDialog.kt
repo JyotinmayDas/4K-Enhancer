@@ -62,11 +62,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.engine.VideoEnhancerEngine
 import com.example.engine.VideoMetadataExtractor
 import com.example.model.EnhancementConfig
 import com.example.model.ExportAudioCodec
 import com.example.model.ExportContainerFormat
 import com.example.model.ExportFrameRate
+import com.example.model.ExportVideoCodec
+import com.example.model.FrameInterpolationMode
 import com.example.model.ExportQuality
 import com.example.model.HardwareComputeCapabilities
 import com.example.model.OfflineHardwareMode
@@ -100,7 +103,9 @@ fun ExportConfigDialog(
         audioCodec: ExportAudioCodec,
         containerFormat: ExportContainerFormat,
         hardwareMode: OfflineHardwareMode,
-        targetFrameRate: ExportFrameRate
+        targetFrameRate: ExportFrameRate,
+        frameInterpolationMode: FrameInterpolationMode,
+        videoCodec: ExportVideoCodec
     ) -> Unit
 ) {
     val colors = StudioTheme.colors
@@ -110,6 +115,9 @@ fun ExportConfigDialog(
     var selectedTarget by remember(initialTarget) { mutableStateOf(initialTarget) }
     var bitrateMbps by remember(initialConfig, initialTarget) {
         mutableFloatStateOf(initialConfig.effectiveVideoBitrateMbps(initialTarget))
+    }
+    var selectedVideoCodec by remember(initialConfig) {
+        mutableStateOf(initialConfig.effectiveExportVideoCodec())
     }
     var selectedAudioCodec by remember(initialConfig) {
         mutableStateOf(initialConfig.exportAudioCodec)
@@ -123,6 +131,9 @@ fun ExportConfigDialog(
     var selectedFrameRate by remember(initialConfig) {
         mutableStateOf(initialConfig.targetFrameRate)
     }
+    var selectedInterpolationMode by remember(initialConfig) {
+        mutableStateOf(initialConfig.frameInterpolationMode)
+    }
     var compatibilityNote by remember { mutableStateOf<String?>(null) }
 
     val minMbps = EnhancementConfig.minBitrateMbpsFor(selectedTarget)
@@ -132,21 +143,28 @@ fun ExportConfigDialog(
     val previewConfig = remember(
         initialConfig,
         bitrateMbps,
+        selectedVideoCodec,
         selectedAudioCodec,
         selectedContainer,
         selectedHardwareMode,
-        selectedFrameRate
+        selectedFrameRate,
+        selectedInterpolationMode
     ) {
         initialConfig.copy(
             customBitrateMbps = bitrateMbps,
+            exportVideoCodec = selectedVideoCodec,
             exportAudioCodec = selectedAudioCodec,
             exportContainerFormat = selectedContainer,
             hardwareMode = selectedHardwareMode,
-            targetFrameRate = selectedFrameRate
+            targetFrameRate = selectedFrameRate,
+            frameInterpolationMode = selectedInterpolationMode
         )
     }
     val (editedW, editedH) = previewConfig.computeEditedSourceDimensions(source.displayWidth, source.displayHeight)
     val (outW, outH) = selectedTarget.computeOutputDimensions(editedW, editedH)
+    val hevcSupported = remember(outW, outH) {
+        VideoEnhancerEngine.isVideoEncoderSupported(ExportVideoCodec.H265.mimeType, outW, outH)
+    }
     val outputDurationMs = previewConfig.computeOutputDurationMs(source.durationMs)
     val estimatedSizeBytes = previewConfig.estimateOutputSizeBytes(
         target = selectedTarget,
@@ -477,6 +495,72 @@ fun ExportConfigDialog(
                                 }
                             }
                         }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = selectedFrameRate != ExportFrameRate.FPS_30
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Frame Interpolation",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = selectedInterpolationMode.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accentCyan,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FrameInterpolationMode.entries.forEach { mode ->
+                                        val isModeSelected = selectedInterpolationMode == mode
+                                        val modeShape = RoundedCornerShape(10.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                                .clip(modeShape)
+                                                .background(
+                                                    if (isModeSelected) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                                                )
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isModeSelected) colors.accentCyan else colors.border.copy(alpha = 0.55f),
+                                                    shape = modeShape
+                                                )
+                                                .clickable { selectedInterpolationMode = mode }
+                                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                                .testTag("export_interp_${mode.name.lowercase()}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = mode.shortLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isModeSelected) colors.textPrimary else colors.textSecondary,
+                                                fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -594,6 +678,141 @@ fun ExportConfigDialog(
                                 color = colors.textSecondary
                             )
                         }
+                        Text(
+                            text = selectedVideoCodec.bitrateEfficiencyNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentCyanMid,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("export_bitrate_efficiency_note")
+                        )
+                    }
+                }
+
+                // 1b. Video Encoder Selector (H.264 vs H.265 / HEVC)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HighQuality,
+                                    contentDescription = "Video encoder",
+                                    tint = colors.accentCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Video Encoder",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            Text(
+                                text = selectedVideoCodec.shortLabel,
+                                style = MonoMetricStyle,
+                                color = colors.accentCyan,
+                                modifier = Modifier.testTag("export_video_codec_value_text")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ExportVideoCodec.entries.forEach { codec ->
+                                val isSelected = selectedVideoCodec == codec
+                                val isHevc = codec == ExportVideoCodec.H265
+                                val shape = RoundedCornerShape(12.dp)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(shape)
+                                        .background(
+                                            if (isSelected) colors.accentCyan.copy(alpha = 0.15f)
+                                            else colors.panel
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSelected) colors.accentCyan else colors.border.copy(alpha = 0.65f),
+                                            shape = shape
+                                        )
+                                        .clickable {
+                                            selectedVideoCodec = codec
+                                            val (resolvedContainer, containerNote) = ExportContainerFormat.resolveWithVideoCodecSelection(
+                                                currentContainer = selectedContainer,
+                                                desiredVideo = codec
+                                            )
+                                            selectedContainer = resolvedContainer
+                                            val (resolvedAudio, audioNote) = ExportContainerFormat.resolveWithContainerSelection(
+                                                desiredContainer = resolvedContainer,
+                                                currentAudio = selectedAudioCodec
+                                            )
+                                            selectedAudioCodec = resolvedAudio
+                                            compatibilityNote = when {
+                                                containerNote != null && audioNote != null ->
+                                                    "$containerNote Audio also switched to AAC."
+                                                containerNote != null -> containerNote
+                                                isHevc && !hevcSupported ->
+                                                    "This device does not report ${outW}×${outH} HEVC encoding — export will safely fall back to H.264."
+                                                else -> null
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("export_video_codec_${codec.name.lowercase()}"),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = codec.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "${codec.label} selected",
+                                                tint = colors.accentCyan,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = when {
+                                            codec == ExportVideoCodec.H264 -> "AVC • Universal MP4 / MKV"
+                                            hevcSupported -> "HW Ready • MP4 Only"
+                                            else -> "Fallback H.264 • MP4 Only"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isHevc && !hevcSupported) colors.accentBlue else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -663,12 +882,21 @@ fun ExportConfigDialog(
                                         )
                                         .clickable(enabled = hasEffectiveAudio) {
                                             selectedAudioCodec = codec
-                                            val (resolvedContainer, note) = ExportContainerFormat.resolveWithAudioSelection(
+                                            val (resolvedContainer, containerNote) = ExportContainerFormat.resolveWithAudioSelection(
                                                 currentContainer = selectedContainer,
                                                 desiredAudio = codec
                                             )
                                             selectedContainer = resolvedContainer
-                                            compatibilityNote = note
+                                            val (resolvedVideo, videoNote) = ExportContainerFormat.resolveVideoWithContainerSelection(
+                                                desiredContainer = resolvedContainer,
+                                                currentVideo = selectedVideoCodec
+                                            )
+                                            selectedVideoCodec = resolvedVideo
+                                            compatibilityNote = when {
+                                                containerNote != null && videoNote != null ->
+                                                    "$containerNote Encoder also switched to H.264."
+                                                else -> containerNote ?: videoNote
+                                            }
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                         .testTag("export_audio_codec_${codec.name.lowercase()}"),
@@ -770,12 +998,17 @@ fun ExportConfigDialog(
                                         )
                                         .clickable {
                                             selectedContainer = container
-                                            val (resolvedAudio, note) = ExportContainerFormat.resolveWithContainerSelection(
+                                            val (resolvedAudio, audioNote) = ExportContainerFormat.resolveWithContainerSelection(
                                                 desiredContainer = container,
                                                 currentAudio = selectedAudioCodec
                                             )
                                             selectedAudioCodec = resolvedAudio
-                                            compatibilityNote = note
+                                            val (resolvedVideo, videoNote) = ExportContainerFormat.resolveVideoWithContainerSelection(
+                                                desiredContainer = container,
+                                                currentVideo = selectedVideoCodec
+                                            )
+                                            selectedVideoCodec = resolvedVideo
+                                            compatibilityNote = audioNote ?: videoNote
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                         .testTag("export_container_${container.name.lowercase()}"),
@@ -802,7 +1035,7 @@ fun ExportConfigDialog(
                                         }
                                     }
                                     Text(
-                                        text = if (container == ExportContainerFormat.MP4) "ISO BMFF • AAC" else "Matroska • AAC / PCM",
+                                        text = if (container == ExportContainerFormat.MP4) "ISO BMFF • H.264 / HEVC" else "Matroska • H.264 • AAC/PCM",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary,
                                         maxLines = 1,
@@ -858,8 +1091,15 @@ fun ExportConfigDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val fpsText = if (selectedFrameRate != ExportFrameRate.FPS_30 &&
+                                selectedInterpolationMode != FrameInterpolationMode.BLEND
+                            ) {
+                                "${selectedFrameRate.fps} FPS (${selectedInterpolationMode.shortLabel})"
+                            } else {
+                                "${selectedFrameRate.fps} FPS"
+                            }
                             Text(
-                                text = "${selectedContainer.label} • ${outW}×${outH} • ${selectedFrameRate.fps} FPS • ${EnhancementConfig.formatBitrateMbps(bitrateMbps)}",
+                                text = "${selectedContainer.label} • ${outW}×${outH} • $fpsText • ${EnhancementConfig.formatBitrateMbps(bitrateMbps)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textPrimary,
                                 fontWeight = FontWeight.SemiBold,
@@ -875,11 +1115,39 @@ fun ExportConfigDialog(
                             )
                         }
                         val audioLabel = if (hasEffectiveAudio) selectedAudioCodec.label else "Muted"
+                        val effectiveCodecSummary = if (selectedVideoCodec == ExportVideoCodec.H265 && !hevcSupported) {
+                            "HEVC→H.264"
+                        } else {
+                            selectedVideoCodec.shortLabel
+                        }
                         Text(
-                            text = "H.264 (${selectedHardwareMode.shortLabel})  •  $audioLabel Audio  •  ${VideoMetadataExtractor.formatDuration(outputDurationMs)}",
+                            text = "$effectiveCodecSummary (${selectedHardwareMode.shortLabel})  •  $audioLabel Audio  •  ${VideoMetadataExtractor.formatDuration(outputDurationMs)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
+                        if (hasEffectiveAudio) {
+                            val cleanupTags = buildList {
+                                if (initialConfig.audioDenoise != com.example.model.AudioDenoiseMode.OFF) {
+                                    add("Noise NR ${initialConfig.audioDenoise.label}")
+                                }
+                                if (initialConfig.audioNormalization != com.example.model.AudioNormalizationMode.OFF) {
+                                    add("Norm ${initialConfig.audioNormalization.label}")
+                                }
+                                if (initialConfig.vocalClarity != com.example.model.VocalClarityMode.OFF) {
+                                    add("Voice ${initialConfig.vocalClarity.label}")
+                                }
+                            }
+                            if (cleanupTags.isNotEmpty()) {
+                                Text(
+                                    text = "Audio Cleanup: ${cleanupTags.joinToString(" • ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accentCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("export_audio_cleanup_summary")
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -920,7 +1188,9 @@ fun ExportConfigDialog(
                                     selectedAudioCodec,
                                     selectedContainer,
                                     selectedHardwareMode,
-                                    selectedFrameRate
+                                    selectedFrameRate,
+                                    selectedInterpolationMode,
+                                    selectedVideoCodec
                                 )
                             }
                             .padding(horizontal = 14.dp)

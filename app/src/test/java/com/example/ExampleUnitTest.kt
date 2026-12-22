@@ -1377,5 +1377,462 @@ class ExampleUnitTest {
         val customized = oldFootage.copy(sharpenAmount = 0.99f)
         assertEquals(null, com.example.model.EnhancementPresetProfile.matchConfig(customized))
     }
-}
 
+    @Test
+    fun `audio cleanup presets configure noise reduction and normalization while preserving video settings`() {
+        val base = EnhancementConfig(
+            preserveAudio = false,
+            audioGainDb = 6f,
+            sharpenAmount = 0.8f,
+            cinemaLut = com.example.model.CinemaLutPreset.KODAK_2383
+        )
+
+        val speech = com.example.model.AudioCleanupPreset.CLEAN_SPEECH.applyTo(base)
+        assertTrue(speech.preserveAudio)
+        assertEquals(com.example.model.AudioDenoiseMode.BALANCED, speech.audioDenoise)
+        assertEquals(com.example.model.AudioNormalizationMode.STANDARD, speech.audioNormalization)
+        assertEquals(com.example.model.VocalClarityMode.NATURAL, speech.vocalClarity)
+        assertEquals(0f, speech.audioGainDb, 0.001f)
+        assertEquals(0.8f, speech.sharpenAmount, 0.001f)
+        assertEquals(com.example.model.CinemaLutPreset.KODAK_2383, speech.cinemaLut)
+        assertEquals(
+            com.example.model.AudioCleanupPreset.CLEAN_SPEECH,
+            com.example.model.AudioCleanupPreset.matchConfig(speech)
+        )
+
+        val outdoor = com.example.model.AudioCleanupPreset.OUTDOOR_WIND.applyTo(speech)
+        assertEquals(com.example.model.AudioDenoiseMode.STUDIO, outdoor.audioDenoise)
+        assertEquals(
+            com.example.model.AudioCleanupPreset.OUTDOOR_WIND,
+            com.example.model.AudioCleanupPreset.matchConfig(outdoor)
+        )
+
+        val off = com.example.model.AudioCleanupPreset.ORIGINAL.applyTo(outdoor)
+        assertEquals(com.example.model.AudioDenoiseMode.OFF, off.audioDenoise)
+        assertEquals(com.example.model.AudioNormalizationMode.OFF, off.audioNormalization)
+        assertEquals(com.example.model.VocalClarityMode.OFF, off.vocalClarity)
+        assertEquals(
+            com.example.model.AudioCleanupPreset.ORIGINAL,
+            com.example.model.AudioCleanupPreset.matchConfig(off)
+        )
+
+        val custom = speech.copy(audioGainDb = 4f)
+        assertEquals(null, com.example.model.AudioCleanupPreset.matchConfig(custom))
+    }
+
+    @Test
+    fun `cube LUT parser handles identity 3D LUT, trilinear sampling, and atlas RGBA sizing`() {
+        val identityCube = """
+            # Identity 2x2x2 cube
+            TITLE "Test Identity"
+            LUT_3D_SIZE 2
+            0.0 0.0 0.0
+            1.0 0.0 0.0
+            0.0 1.0 0.0
+            1.0 1.0 0.0
+            0.0 0.0 1.0
+            1.0 0.0 1.0
+            0.0 1.0 1.0
+            1.0 1.0 1.0
+        """.trimIndent()
+
+        val lut = com.example.model.CubeLutParser.parseCube(identityCube)
+        assertEquals("Test Identity", lut.title)
+        assertEquals(2, lut.size)
+
+        val out = FloatArray(3)
+        lut.sampleRgb(0.25f, 0.5f, 0.75f, out)
+        assertEquals(0.25f, out[0], 1e-4f)
+        assertEquals(0.50f, out[1], 1e-4f)
+        assertEquals(0.75f, out[2], 1e-4f)
+
+        val atlas = lut.toAtlasRgbaBuffer()
+        assertEquals(2 * 2 * 2 * 4, atlas.remaining())
+        assertEquals(3, lut.extractSwatchColors().size)
+    }
+
+    @Test
+    fun `cube LUT parser applies DOMAIN_MIN and DOMAIN_MAX and blends by intensity`() {
+        val domainCube = """
+            TITLE "Warm Domain"
+            DOMAIN_MIN 0.1 0.1 0.1
+            DOMAIN_MAX 0.9 0.9 0.9
+            LUT_3D_SIZE 2
+            0.0 0.0 0.0
+            1.0 0.2 0.0
+            0.0 1.0 0.0
+            1.0 1.0 0.0
+            0.0 0.0 0.8
+            1.0 0.0 0.8
+            0.0 1.0 0.8
+            1.0 1.0 0.8
+        """.trimIndent()
+
+        val lut = com.example.model.CubeLutParser.parseCube(domainCube)
+        val out = FloatArray(3)
+
+        // At domainMin (0.1, 0.1, 0.1), maps to lattice (0, 0, 0) -> (0, 0, 0)
+        lut.sampleRgb(0.1f, 0.1f, 0.1f, out)
+        assertEquals(0f, out[0], 1e-4f)
+        assertEquals(0f, out[1], 1e-4f)
+        assertEquals(0f, out[2], 1e-4f)
+
+        // Halfway intensity blends original (0.9, 0.1, 0.1) with LUT (1.0, 0.2, 0.0)
+        lut.applyToRgb(0.9f, 0.1f, 0.1f, 0.5f, out)
+        assertEquals(0.95f, out[0], 1e-4f)
+        assertEquals(0.15f, out[1], 1e-4f)
+        assertEquals(0.05f, out[2], 1e-4f)
+
+        // Zero intensity returns clamped original unchanged
+        lut.applyToRgb(0.33f, 0.44f, 0.55f, 0.0f, out)
+        assertEquals(0.33f, out[0], 1e-4f)
+        assertEquals(0.44f, out[1], 1e-4f)
+        assertEquals(0.55f, out[2], 1e-4f)
+    }
+
+    @Test
+    fun `cube LUT parser converts 1D LUT to 17x17x17 3D LUT and downsamples cleanly`() {
+        val cube1d = """
+            TITLE "Lift 1D"
+            LUT_1D_SIZE 3
+            0.1 0.0 0.0
+            0.5 0.5 0.5
+            1.0 0.9 0.8
+        """.trimIndent()
+
+        val lut = com.example.model.CubeLutParser.parseCube(cube1d)
+        assertEquals(17, lut.size)
+        val out = FloatArray(3)
+        lut.sampleRgb(0f, 0f, 0f, out)
+        assertEquals(0.1f, out[0], 1e-3f)
+        assertEquals(0.0f, out[1], 1e-3f)
+        assertEquals(0.0f, out[2], 1e-3f)
+
+        lut.sampleRgb(1f, 1f, 1f, out)
+        assertEquals(1.0f, out[0], 1e-3f)
+        assertEquals(0.9f, out[1], 1e-3f)
+        assertEquals(0.8f, out[2], 1e-3f)
+
+        val downsampled = com.example.model.CubeLutParser.downsample(lut, 9)
+        assertEquals(9, downsampled.size)
+        assertEquals(9 * 9 * 9 * 3, downsampled.rgbTable.size)
+        assertEquals(9 * 9 * 9 * 4, downsampled.toAtlasRgbaBuffer().remaining())
+    }
+
+    @Test
+    fun `cube LUT parser rejects empty, missing header, and incomplete tables`() {
+        fun assertThrowsIae(block: () -> Unit) {
+            var threw = false
+            try {
+                block()
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException", threw)
+        }
+
+        assertThrowsIae { com.example.model.CubeLutParser.parseCube("   ") }
+        assertThrowsIae { com.example.model.CubeLutParser.parseCube("TITLE \"No Size\"\n0 0 0\n1 1 1") }
+        assertThrowsIae {
+            com.example.model.CubeLutParser.parseCube("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n")
+        }
+    }
+
+    @Test
+    fun `custom LUT codec roundtrips cubeFilePath and cubeSize`() {
+        val cubePreset = com.example.model.CustomCinemaLutPreset(
+            id = "cube_123",
+            name = "Fuji Eterna",
+            tagline = "Imported .cube 3D LUT (33³)",
+            params = com.example.model.CinemaLutParams.identity(),
+            createdAtMs = 1_700_000_000_000L,
+            cubeFilePath = "/data/user/0/com.example/files/custom_luts/cube_123.cube",
+            cubeSize = 33
+        )
+        val encoded = com.example.model.CustomLutCodec.encodeList(listOf(cubePreset))
+        val decoded = com.example.model.CustomLutCodec.decodeList(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals(cubePreset.id, decoded[0].id)
+        assertEquals(cubePreset.name, decoded[0].name)
+        assertEquals(cubePreset.cubeFilePath, decoded[0].cubeFilePath)
+        assertEquals(33, decoded[0].cubeSize)
+        assertTrue(decoded[0].isCubeLut)
+    }
+
+    @Test
+    fun `optical flow estimator tracks moving texture direction and synthesizes centered midpoint frame`() {
+        val w = 32
+        val h = 24
+        fun renderShiftedTexture(shiftX: Int, shiftY: Int): IntArray {
+            return IntArray(w * h) { idx ->
+                val x = idx % w - shiftX
+                val y = idx / w - shiftY
+                val luma = (
+                    kotlin.math.sin(x * 0.55) * 60.0 +
+                        kotlin.math.cos(y * 0.55) * 60.0 +
+                        kotlin.math.sin((x + y) * 0.35) * 35.0 +
+                        128.0
+                    ).toInt().coerceIn(0, 255)
+                (0xFF shl 24) or (luma shl 16) or (luma shl 8) or luma
+            }
+        }
+
+        // Shift scene +4 px horizontally between prev and curr
+        val prevPixels = renderShiftedTexture(0, 0)
+        val currPixels = renderShiftedTexture(4, 0)
+        val prevLuma = com.example.engine.OpticalFlowEstimator.extractLumaGrid(prevPixels, w, h, w, h)
+        val currLuma = com.example.engine.OpticalFlowEstimator.extractLumaGrid(currPixels, w, h, w, h)
+
+        val flow = com.example.engine.OpticalFlowEstimator.estimateMotionField(
+            prevLuma = prevLuma,
+            currLuma = currLuma,
+            gridWidth = w,
+            gridHeight = h,
+            mode = com.example.model.FrameInterpolationMode.OPTICAL_FLOW_HQ
+        )
+        assertEquals(false, flow.isSceneCut)
+        assertTrue("Expected non-zero motion magnitude, got ${flow.averageMotionMagnitudePx}", flow.averageMotionMagnitudePx > 1.5f)
+
+        // Check center interior vector aligns with +X forward shift and -X backward shift
+        val centerIdx = (h / 2) * w + (w / 2)
+        assertTrue("Expected positive fwdU, got ${flow.fwdU[centerIdx]}", flow.fwdU[centerIdx] > 0.05f)
+        assertTrue("Expected negative bwdU, got ${flow.bwdU[centerIdx]}", flow.bwdU[centerIdx] < -0.05f)
+        assertTrue("Expected near-zero fwdV, got ${flow.fwdV[centerIdx]}", kotlin.math.abs(flow.fwdV[centerIdx]) < 0.05f)
+
+        // Midpoint frame (alpha=0.5) should match ground-truth +2px shifted scene much closer than naive 50/50 blend
+        val groundTruthMid = renderShiftedTexture(2, 0)
+        val warpedMid = IntArray(w * h)
+        com.example.engine.OpticalFlowEstimator.warpAndBlendFrames(
+            prevPixels = prevPixels,
+            currPixels = currPixels,
+            width = w,
+            height = h,
+            flow = flow,
+            alpha = 0.5f,
+            dstPixels = warpedMid
+        )
+
+        var warpErr = 0.0
+        var blendErr = 0.0
+        for (y in 4 until h - 4) {
+            for (x in 6 until w - 6) {
+                val i = y * w + x
+                val gt = groundTruthMid[i] and 0xFF
+                val wp = warpedMid[i] and 0xFF
+                val bl = ((prevPixels[i] and 0xFF) + (currPixels[i] and 0xFF)) / 2
+                warpErr += kotlin.math.abs(gt - wp)
+                blendErr += kotlin.math.abs(gt - bl)
+            }
+        }
+        assertTrue(
+            "Expected optical flow midpoint error ($warpErr) < naive frame blend error ($blendErr)",
+            warpErr < blendErr * 0.55
+        )
+    }
+
+    @Test
+    fun `optical flow flags hard scene cuts and falls back to nearest frame without ghosting`() {
+        val w = 16
+        val h = 16
+        val black = IntArray(w * h) { (0xFF shl 24) }
+        val white = IntArray(w * h) { (0xFF shl 24) or 0xFFFFFF }
+        val blackLuma = com.example.engine.OpticalFlowEstimator.extractLumaGrid(black, w, h, w, h)
+        val whiteLuma = com.example.engine.OpticalFlowEstimator.extractLumaGrid(white, w, h, w, h)
+
+        val flow = com.example.engine.OpticalFlowEstimator.estimateMotionField(
+            prevLuma = blackLuma,
+            currLuma = whiteLuma,
+            gridWidth = w,
+            gridHeight = h
+        )
+        assertTrue(flow.isSceneCut)
+
+        val outEarly = IntArray(w * h)
+        com.example.engine.OpticalFlowEstimator.warpAndBlendFrames(black, white, w, h, flow, 0.25f, outEarly)
+        assertEquals(0, outEarly[0] and 0xFF)
+
+        val outLate = IntArray(w * h)
+        com.example.engine.OpticalFlowEstimator.warpAndBlendFrames(black, white, w, h, flow, 0.75f, outLate)
+        assertEquals(255, outLate[0] and 0xFF)
+    }
+
+    @Test
+    fun `enhancement config summarizes optical flow mode at 60fps and 120fps`() {
+        val cfg60 = EnhancementConfig(
+            targetFrameRate = com.example.model.ExportFrameRate.FPS_60,
+            frameInterpolationMode = com.example.model.FrameInterpolationMode.OPTICAL_FLOW
+        )
+        assertTrue(cfg60.activeFilterSummary().contains("60 FPS"))
+        assertTrue(cfg60.activeFilterSummary().contains("Optical Flow"))
+
+        val cfg120Hq = EnhancementConfig(
+            targetFrameRate = com.example.model.ExportFrameRate.FPS_120,
+            frameInterpolationMode = com.example.model.FrameInterpolationMode.OPTICAL_FLOW_HQ
+        )
+        assertTrue(cfg120Hq.activeFilterSummary().contains("120 FPS"))
+        assertTrue(cfg120Hq.activeFilterSummary().contains("Optical Flow HQ"))
+
+        val cfgBlend = EnhancementConfig(
+            targetFrameRate = com.example.model.ExportFrameRate.FPS_60,
+            frameInterpolationMode = com.example.model.FrameInterpolationMode.BLEND
+        )
+        assertTrue(cfgBlend.activeFilterSummary().contains("60 FPS"))
+        assertEquals(false, cfgBlend.activeFilterSummary().contains("Optical Flow"))
+    }
+
+    @Test
+    fun `mobile storage manager breaks down cache, temp exports, drafts, LUTs, and cleans safely`() {
+        val root = java.nio.file.Files.createTempDirectory("ultra_storage_test").toFile()
+        try {
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val exportsDir = File(root, "enhanced_exports").apply { mkdirs() }
+            val projectDir = File(root, "project_history").apply { mkdirs() }
+            val historyDir = File(root, "enhanced_history").apply { mkdirs() }
+            val lutsDir = File(root, "custom_luts").apply { mkdirs() }
+
+            File(cacheDir, "thumb_1.jpg").writeBytes(ByteArray(1000))
+            File(exportsDir, "clip_stage1.mp4").writeBytes(ByteArray(2000))
+            File(exportsDir, "clip_audio_tmp.mp4").writeBytes(ByteArray(500))
+            File(exportsDir, "final_4k.mp4").writeBytes(ByteArray(4000))
+            File(projectDir, "draft_temp.tmp").writeBytes(ByteArray(300))
+            File(projectDir, "projects.json").writeBytes(ByteArray(200))
+            File(historyDir, "rendered_master.mp4").writeBytes(ByteArray(5000))
+            File(lutsDir, "cinema.cube").writeBytes(ByteArray(600))
+
+            val before = com.example.engine.MobileTempStorageManager.inspectDirectories(
+                cacheDir = cacheDir,
+                exportsDir = exportsDir,
+                projectDir = projectDir,
+                historyDir = historyDir,
+                customLutsDir = lutsDir,
+                availableDeviceBytes = 50_000L,
+                totalDeviceBytes = 100_000L
+            )
+            assertEquals(1000L, before.previewCacheBytes)
+            assertEquals(1, before.previewCacheFileCount)
+            assertEquals(2800L, before.tempExportBytes)
+            assertEquals(3, before.tempExportFileCount)
+            assertEquals(3800L, before.reclaimableBytes)
+            assertEquals(200L, before.projectDraftBytes)
+            assertEquals(600L, before.customLutBytes)
+            assertEquals(9000L, before.renderedOutputsBytes)
+            assertEquals(13600L, before.totalAppBytes)
+            assertEquals(0.5f, before.deviceUsedRatio, 1e-4f)
+            assertEquals(5, before.categories.size)
+
+            val reclaimed = com.example.engine.MobileTempStorageManager.clearTempDirectories(
+                cacheDir = cacheDir,
+                exportsDir = exportsDir,
+                projectDir = projectDir,
+                skipActiveExportFiles = false
+            )
+            assertEquals(3800L, reclaimed)
+
+            val after = com.example.engine.MobileTempStorageManager.inspectDirectories(
+                cacheDir = cacheDir,
+                exportsDir = exportsDir,
+                projectDir = projectDir,
+                historyDir = historyDir,
+                customLutsDir = lutsDir
+            )
+            assertEquals(0L, after.previewCacheBytes)
+            assertEquals(0L, after.tempExportBytes)
+            assertEquals(0L, after.reclaimableBytes)
+            assertEquals(200L, after.projectDraftBytes)
+            assertEquals(600L, after.customLutBytes)
+            assertEquals(9000L, after.renderedOutputsBytes)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `export video codec supports H264 and HEVC with safe MP4 and MKV pairing rules`() {
+        assertEquals("video/avc", com.example.model.ExportVideoCodec.H264.mimeType)
+        assertEquals("video/hevc", com.example.model.ExportVideoCodec.H265.mimeType)
+        assertEquals("H.264", com.example.model.ExportVideoCodec.H264.shortLabel)
+        assertEquals("HEVC", com.example.model.ExportVideoCodec.H265.shortLabel)
+
+        // Selecting HEVC with MKV switches container to MP4
+        val (containerForHevc, hevcNote) = com.example.model.ExportContainerFormat.resolveWithVideoCodecSelection(
+            currentContainer = com.example.model.ExportContainerFormat.MKV,
+            desiredVideo = com.example.model.ExportVideoCodec.H265
+        )
+        assertEquals(com.example.model.ExportContainerFormat.MP4, containerForHevc)
+        org.junit.Assert.assertNotNull(hevcNote)
+
+        // Selecting HEVC when already on MP4 keeps MP4 without warning
+        val (stayMp4, stayNote) = com.example.model.ExportContainerFormat.resolveWithVideoCodecSelection(
+            currentContainer = com.example.model.ExportContainerFormat.MP4,
+            desiredVideo = com.example.model.ExportVideoCodec.H265
+        )
+        assertEquals(com.example.model.ExportContainerFormat.MP4, stayMp4)
+        org.junit.Assert.assertNull(stayNote)
+
+        // Selecting MKV while HEVC is active switches encoder back to H.264
+        val (codecForMkv, mkvNote) = com.example.model.ExportContainerFormat.resolveVideoWithContainerSelection(
+            desiredContainer = com.example.model.ExportContainerFormat.MKV,
+            currentVideo = com.example.model.ExportVideoCodec.H265
+        )
+        assertEquals(com.example.model.ExportVideoCodec.H264, codecForMkv)
+        org.junit.Assert.assertNotNull(mkvNote)
+
+        // effectiveExportVideoCodec enforces H.264 for MKV or PCM exports and keeps H.265 for MP4
+        val mp4Hevc = EnhancementConfig(
+            exportContainerFormat = com.example.model.ExportContainerFormat.MP4,
+            exportAudioCodec = com.example.model.ExportAudioCodec.AAC,
+            exportVideoCodec = com.example.model.ExportVideoCodec.H265
+        )
+        assertEquals(com.example.model.ExportVideoCodec.H265, mp4Hevc.effectiveExportVideoCodec())
+        assertTrue(mp4Hevc.activeFilterSummary().contains("HEVC"))
+
+        val mkvHevc = mp4Hevc.copy(exportContainerFormat = com.example.model.ExportContainerFormat.MKV)
+        assertEquals(com.example.model.ExportVideoCodec.H264, mkvHevc.effectiveExportVideoCodec())
+        assertEquals(false, mkvHevc.activeFilterSummary().contains("HEVC"))
+
+        val pcmHevc = mp4Hevc.copy(exportAudioCodec = com.example.model.ExportAudioCodec.PCM)
+        assertEquals(com.example.model.ExportVideoCodec.H264, pcmHevc.effectiveExportVideoCodec())
+        assertEquals(false, pcmHevc.activeFilterSummary().contains("HEVC"))
+    }
+
+    @Test
+    fun `color grading presets apply Cinematic, Warm, Cool, and Vivid grades cleanly and preserve non-color edits`() {
+        val entries = com.example.model.ColorGradingPreset.entries
+        assertEquals(listOf("Cinematic", "Warm", "Cool", "Vivid"), entries.map { it.label })
+
+        val base = EnhancementConfig(
+            sharpenAmount = 0.62f,
+            denoiseAmount = 0.28f,
+            audioGainDb = 3.0f,
+            exportVideoCodec = com.example.model.ExportVideoCodec.H265,
+            targetFrameRate = com.example.model.ExportFrameRate.FPS_60
+        )
+
+        entries.forEach { preset ->
+            val applied = preset.applyTo(base)
+            // Non-color settings preserved
+            assertEquals(base.sharpenAmount, applied.sharpenAmount, 1e-4f)
+            assertEquals(base.denoiseAmount, applied.denoiseAmount, 1e-4f)
+            assertEquals(base.audioGainDb, applied.audioGainDb, 1e-4f)
+            assertEquals(base.exportVideoCodec, applied.exportVideoCodec)
+            assertEquals(base.targetFrameRate, applied.targetFrameRate)
+
+            // Active color preset matches and clears any active custom LUT
+            org.junit.Assert.assertNull(applied.activeCustomLut)
+            assertEquals(preset, com.example.model.ColorGradingPreset.matchConfig(applied))
+            assertTrue(applied.activeFilterSummary().contains("Grade ${preset.label}"))
+
+            // Tweaking warmth unmatches the preset
+            val tweaked = applied.copy(warmthDelta = applied.warmthDelta + 0.08f)
+            org.junit.Assert.assertNull(com.example.model.ColorGradingPreset.matchConfig(tweaked))
+        }
+
+        // Cool shifts negative warmth; Warm shifts positive warmth; Vivid boosts saturation strongest
+        assertTrue(com.example.model.ColorGradingPreset.COOL.warmthDelta < 0f)
+        assertTrue(com.example.model.ColorGradingPreset.WARM.warmthDelta > 0f)
+        assertTrue(
+            com.example.model.ColorGradingPreset.VIVID.saturationDelta >
+                com.example.model.ColorGradingPreset.CINEMATIC.saturationDelta
+        )
+    }
+}

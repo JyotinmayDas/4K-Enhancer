@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BatterySaver
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Grain
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Memory
@@ -76,12 +79,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AudioCleanupPreset
+import com.example.model.AudioDenoiseMode
+import com.example.model.AudioNormalizationMode
 import com.example.model.ClarityAnalysisState
 import com.example.model.ClarityTier
+import com.example.model.ColorGradingPreset
 import com.example.model.DeblurMode
 import com.example.model.EnhancementConfig
 import com.example.model.EnhancementPresetProfile
 import com.example.model.ExportFrameRate
+import com.example.model.FrameInterpolationMode
 import com.example.model.ExportQuality
 import com.example.model.HardwareComputeCapabilities
 import com.example.model.OfflineHardwareMode
@@ -111,6 +119,7 @@ fun EnhanceActionButtonsSection(
     config: EnhancementConfig = EnhancementConfig(),
     onHardwareModeChange: (OfflineHardwareMode) -> Unit = {},
     onTargetFrameRateChange: (ExportFrameRate) -> Unit = {},
+    onFrameInterpolationModeChange: (FrameInterpolationMode) -> Unit = {},
     onEnhance2K: () -> Unit,
     onEnhance4K: () -> Unit,
     modifier: Modifier = Modifier
@@ -170,11 +179,18 @@ fun EnhanceActionButtonsSection(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
+                    val fpsSummary = if (config.targetFrameRate != ExportFrameRate.FPS_30 &&
+                        config.frameInterpolationMode != FrameInterpolationMode.BLEND
+                    ) {
+                        "${config.targetFrameRate.fps} FPS ${config.frameInterpolationMode.shortLabel}"
+                    } else {
+                        "${config.targetFrameRate.fps} FPS"
+                    }
                     Text(
                         text = if (enhancerOptionsExpanded) {
-                            "Choose 2K or 4K upscale • ${config.hardwareMode.shortLabel} • ${config.targetFrameRate.fps} FPS"
+                            "Choose 2K or 4K upscale • ${config.hardwareMode.shortLabel} • $fpsSummary"
                         } else {
-                            "Tap to select 2K / 4K upscale • ${config.hardwareMode.shortLabel} • ${config.targetFrameRate.fps} FPS"
+                            "Tap to select 2K / 4K upscale • ${config.hardwareMode.shortLabel} • $fpsSummary"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = CapCutDarkInk.copy(alpha = 0.82f),
@@ -373,6 +389,70 @@ fun EnhanceActionButtonsSection(
                                         color = if (selected) colors.accentCyanMid else colors.textSecondary.copy(alpha = 0.78f),
                                         maxLines = 1
                                     )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = config.targetFrameRate != ExportFrameRate.FPS_30) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Frame Interpolation",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = config.frameInterpolationMode.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accentCyan,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FrameInterpolationMode.entries.forEach { mode ->
+                                        val isModeSelected = config.frameInterpolationMode == mode
+                                        val modeShape = RoundedCornerShape(10.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                                .clip(modeShape)
+                                                .background(
+                                                    if (isModeSelected) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                                                )
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isModeSelected) colors.accentCyan else colors.border.copy(alpha = 0.55f),
+                                                    shape = modeShape
+                                                )
+                                                .clickable { onFrameInterpolationModeChange(mode) }
+                                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                                .testTag("enhancer_interp_${mode.name.lowercase()}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = mode.shortLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isModeSelected) colors.textPrimary else colors.textSecondary,
+                                                fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -806,11 +886,16 @@ fun EnhancementTuningPanel(
     onTemporalDenoiseChange: (Float) -> Unit = {},
     onTemporalDenoisePreviewToggle: (Boolean) -> Unit = {},
     onApplyPresetProfile: (EnhancementPresetProfile) -> Unit = {},
+    onApplyColorGradingPreset: (ColorGradingPreset) -> Unit = {},
     onContrastChange: (Float) -> Unit,
     onSaturationChange: (Float) -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onQualityChange: (ExportQuality) -> Unit,
     onPreserveAudioToggle: (Boolean) -> Unit,
+    onAudioDenoiseChange: (AudioDenoiseMode) -> Unit = {},
+    onAudioNormalizationChange: (AudioNormalizationMode) -> Unit = {},
+    onApplyAudioCleanupPreset: (AudioCleanupPreset) -> Unit = {},
+    onOpenAudioEditor: () -> Unit = {},
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -933,6 +1018,16 @@ fun EnhancementTuningPanel(
             onPreviewToggle = onTemporalDenoisePreviewToggle
         )
 
+        // Audio Cleanup Card (Background Noise Reduction + Auto Volume Normalization)
+        AudioCleanupCard(
+            config = config,
+            hasAudio = hasAudio,
+            onApplyPreset = onApplyAudioCleanupPreset,
+            onAudioDenoiseChange = onAudioDenoiseChange,
+            onAudioNormalizationChange = onAudioNormalizationChange,
+            onOpenMoreAudioControls = onOpenAudioEditor
+        )
+
         // Collapsible Advanced Filters & Export Quality Accordion (Collapsed by default for clean UI)
         Surface(
             shape = RoundedCornerShape(20.dp),
@@ -1028,6 +1123,75 @@ fun EnhancementTuningPanel(
                             onValueChange = onDenoiseChange,
                             testTag = "denoise_slider"
                         )
+
+                        // Quick Cinematic Color Grading Presets Row (Cinematic, Warm, Cool, Vivid)
+                        val activeColorGrade = remember(config) { ColorGradingPreset.matchConfig(config) }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Color Grade",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary
+                                )
+                                Text(
+                                    text = activeColorGrade?.label ?: "Custom",
+                                    style = MonoMetricStyle,
+                                    color = if (activeColorGrade != null) colors.accentCyan else colors.textSecondary
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ColorGradingPreset.entries.forEach { preset ->
+                                    val selected = activeColorGrade == preset
+                                    val chipShape = RoundedCornerShape(10.dp)
+                                    val swatchBrush = remember(preset) {
+                                        Brush.horizontalGradient(preset.swatchColors.map { Color(it) })
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(chipShape)
+                                            .background(
+                                                if (selected) colors.accentCyan.copy(alpha = 0.16f)
+                                                else colors.panel
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) colors.accentCyan else colors.border.copy(alpha = 0.65f),
+                                                shape = chipShape
+                                            )
+                                            .clickable { onApplyColorGradingPreset(preset) }
+                                            .padding(horizontal = 6.dp, vertical = 7.dp)
+                                            .testTag("enhance_color_grade_${preset.name.lowercase()}"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchBrush)
+                                        )
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) colors.textPrimary else colors.textSecondary,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         FilterSliderRow(
                             icon = Icons.Rounded.Contrast,
@@ -1947,6 +2111,362 @@ private fun EnhancementProfilesCard(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioCleanupCard(
+    config: EnhancementConfig,
+    hasAudio: Boolean,
+    onApplyPreset: (AudioCleanupPreset) -> Unit,
+    onAudioDenoiseChange: (AudioDenoiseMode) -> Unit,
+    onAudioNormalizationChange: (AudioNormalizationMode) -> Unit,
+    onOpenMoreAudioControls: () -> Unit
+) {
+    val colors = StudioTheme.colors
+    val audioActive = hasAudio && config.preserveAudio
+    val cleanupActive = audioActive && (
+        config.audioDenoise != AudioDenoiseMode.OFF ||
+            config.audioNormalization != AudioNormalizationMode.OFF ||
+            config.vocalClarity != com.example.model.VocalClarityMode.OFF ||
+            kotlin.math.abs(config.audioGainDb) >= 0.5f
+        )
+    val activePreset = AudioCleanupPreset.matchConfig(config)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (cleanupActive) colors.accentCyan.copy(alpha = 0.5f) else colors.border.copy(alpha = 0.7f)
+        ),
+        modifier = Modifier.testTag("audio_cleanup_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (cleanupActive) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (audioActive) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = "Audio cleanup",
+                            tint = if (cleanupActive) colors.accentCyan else colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "Audio Cleanup",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = when {
+                                !hasAudio -> "No audio track detected in source video"
+                                !config.preserveAudio -> "Audio muted for exported video"
+                                cleanupActive -> "Noise reduction & loudness limiter active"
+                                else -> "Background noise reduction & normalization"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (cleanupActive) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (cleanupActive) colors.accentCyan.copy(alpha = 0.55f) else colors.border,
+                            shape = CircleShape
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = when {
+                            !hasAudio -> "No Audio"
+                            !config.preserveAudio -> "Muted"
+                            activePreset != null && activePreset != AudioCleanupPreset.ORIGINAL -> activePreset.label
+                            cleanupActive -> "Custom"
+                            else -> "Off"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (cleanupActive) colors.accentCyan else colors.textSecondary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // One-tap Audio Cleanup Presets
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AudioCleanupPreset.entries.forEach { preset ->
+                    val selected = audioActive && activePreset == preset
+                    val shape = RoundedCornerShape(12.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(shape)
+                            .background(
+                                if (selected) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) colors.accentCyan else colors.border.copy(alpha = 0.7f),
+                                shape = shape
+                            )
+                            .clickable(enabled = hasAudio) { onApplyPreset(preset) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                            .testTag("studio_audio_preset_${preset.name.lowercase()}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = when {
+                                !hasAudio -> colors.textSecondary.copy(alpha = 0.45f)
+                                selected -> colors.textPrimary
+                                else -> colors.textSecondary
+                            },
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = preset.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                !hasAudio -> colors.textSecondary.copy(alpha = 0.35f)
+                                selected -> colors.accentCyan
+                                else -> colors.textSecondary.copy(alpha = 0.8f)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+
+            // Background Noise Reduction (4-Band LR4 DSP)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Background noise reduction",
+                            tint = colors.accentCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Background Noise Reduction",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (audioActive) colors.textPrimary else colors.textSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = if (audioActive && config.audioDenoise != AudioDenoiseMode.OFF) {
+                            "-${config.audioDenoise.maxBandAttenuationDb.roundToInt()} dB"
+                        } else {
+                            "Off"
+                        },
+                        style = MonoMetricStyle,
+                        color = if (audioActive && config.audioDenoise != AudioDenoiseMode.OFF) {
+                            colors.accentCyan
+                        } else {
+                            colors.textSecondary
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AudioDenoiseMode.entries.forEach { mode ->
+                        val selected = audioActive && config.audioDenoise == mode
+                        val shape = RoundedCornerShape(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(shape)
+                                .background(
+                                    if (selected) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) colors.accentCyan else colors.border.copy(alpha = 0.65f),
+                                    shape = shape
+                                )
+                                .clickable(enabled = audioActive) { onAudioDenoiseChange(mode) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .testTag("studio_audio_denoise_${mode.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    !audioActive -> colors.textSecondary.copy(alpha = 0.45f)
+                                    selected -> colors.textPrimary
+                                    else -> colors.textSecondary
+                                },
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Volume Normalization (Auto Loudness + Soft Limiter)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Volume normalization",
+                            tint = colors.accentCyanMid,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Volume Normalization",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (audioActive) colors.textPrimary else colors.textSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = if (audioActive && config.audioNormalization != AudioNormalizationMode.OFF) {
+                            config.audioNormalization.subtitle
+                        } else {
+                            "Off"
+                        },
+                        style = MonoMetricStyle,
+                        color = if (audioActive && config.audioNormalization != AudioNormalizationMode.OFF) {
+                            colors.accentCyanMid
+                        } else {
+                            colors.textSecondary
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AudioNormalizationMode.entries.forEach { mode ->
+                        val selected = audioActive && config.audioNormalization == mode
+                        val shape = RoundedCornerShape(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(shape)
+                                .background(
+                                    if (selected) colors.accentCyanMid.copy(alpha = 0.16f) else colors.panel
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) colors.accentCyanMid else colors.border.copy(alpha = 0.65f),
+                                    shape = shape
+                                )
+                                .clickable(enabled = audioActive) { onAudioNormalizationChange(mode) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .testTag("studio_audio_norm_${mode.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    !audioActive -> colors.textSecondary.copy(alpha = 0.45f)
+                                    selected -> colors.textPrimary
+                                    else -> colors.textSecondary
+                                },
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Footer shortcut to fine-tune Vocal Clarity EQ & manual dB gain
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Applied offline during 2K / 4K export",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onOpenMoreAudioControls,
+                    enabled = hasAudio,
+                    modifier = Modifier.testTag("studio_open_full_audio_button")
+                ) {
+                    Text(
+                        text = "Vocal EQ & Gain",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasAudio) colors.accentCyan else colors.textSecondary
+                    )
                 }
             }
         }

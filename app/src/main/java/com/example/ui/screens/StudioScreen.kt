@@ -247,6 +247,15 @@ fun StudioScreen(
         }
     }
 
+    // Zero-permission SAF OpenDocument launcher for importing custom .cube 3D LUT files
+    val cubeLutPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCustomCubeLut(uri)
+        }
+    }
+
     // Zero-permission CreateDocument launcher for "Save As" and API < 29 fallback (supports MP4 & MKV)
     val createSaveDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -466,6 +475,7 @@ fun StudioScreen(
                                     onResumeSavedProject = viewModel::openSavedProject,
                                     onDeleteSavedProject = viewModel::deleteSavedProject,
                                     onClearTempStorage = viewModel::clearTempStorage,
+                                    onRefreshTempStorage = viewModel::refreshTempStorageStats,
                                     onOpenHistoryEntry = viewModel::openHistoryEntry,
                                     onShareHistoryEntry = { entry ->
                                         shareFileAtUri(
@@ -773,7 +783,9 @@ fun StudioScreen(
             ) {
                 MobileStorageAndDraftsCard(
                     storageStats = tempStorageStats,
-                    onClearTempClick = viewModel::clearTempStorage
+                    onClearTempClick = viewModel::clearTempStorage,
+                    onRefreshClick = viewModel::refreshTempStorageStats,
+                    initiallyExpanded = true
                 )
                 SavedProjectDraftsSection(
                     projects = savedProjects,
@@ -862,17 +874,20 @@ fun StudioScreen(
                 onWarmthChange = viewModel::updateWarmth,
                 onSelectCinemaLut = viewModel::selectCinemaLut,
                 onSelectCustomLut = viewModel::selectCustomCinemaLut,
+                onImportCubeLut = { cubeLutPickerLauncher.launch(arrayOf("*/*")) },
                 onSaveCustomLut = { name, params, editingId ->
                     viewModel.saveCustomLutPreset(name, params, editingId)
                 },
                 onDeleteCustomLut = viewModel::deleteCustomLutPreset,
                 onCinemaLutIntensityChange = viewModel::updateCinemaLutIntensity,
+                onApplyColorGradingPreset = viewModel::applyColorGradingPreset,
                 onResetColors = viewModel::resetColorEdits,
                 onPreserveAudioToggle = viewModel::setPreserveAudio,
                 onAudioGainChange = viewModel::updateAudioGainDb,
                 onAudioNormalizationChange = viewModel::setAudioNormalization,
                 onAudioDenoiseChange = viewModel::setAudioDenoiseMode,
                 onVocalClarityChange = viewModel::setVocalClarityMode,
+                onApplyAudioCleanupPreset = viewModel::applyAudioCleanupPreset,
                 onResetAudio = viewModel::resetAudioEdits,
                 onUpdateMetadata = viewModel::updateMetadataEdit,
                 onInspectForRemux = viewModel::inspectSourceForRemux,
@@ -944,7 +959,7 @@ fun StudioScreen(
             initialTarget = activeExportDialog.initialTarget,
             confirmButtonLabel = activeExportDialog.confirmLabel,
             onDismiss = { exportDialogRequest = null },
-            onConfirmExport = { target, bitrateMbps, audioCodec, containerFormat, hardwareMode, targetFrameRate ->
+            onConfirmExport = { target, bitrateMbps, audioCodec, containerFormat, hardwareMode, targetFrameRate, interpolationMode, videoCodec ->
                 exportDialogRequest = null
                 if (backgroundExportEnabled) ensureNotificationPermissionIfNeeded()
                 viewModel.applyExportConfigAndStart(
@@ -953,7 +968,9 @@ fun StudioScreen(
                     audioCodec = audioCodec,
                     containerFormat = containerFormat,
                     hardwareMode = hardwareMode,
-                    targetFrameRate = targetFrameRate
+                    targetFrameRate = targetFrameRate,
+                    frameInterpolationMode = interpolationMode,
+                    videoCodec = videoCodec
                 )
             }
         )
@@ -1124,6 +1141,7 @@ private fun EmptyStudioLanding(
     onResumeSavedProject: (SavedProjectRecord) -> Unit,
     onDeleteSavedProject: (SavedProjectRecord) -> Unit,
     onClearTempStorage: () -> Unit,
+    onRefreshTempStorage: () -> Unit = {},
     onOpenHistoryEntry: (EnhancedHistoryEntity) -> Unit,
     onShareHistoryEntry: (EnhancedHistoryEntity) -> Unit,
     onDeleteHistoryEntry: (EnhancedHistoryEntity) -> Unit,
@@ -1555,7 +1573,8 @@ private fun EmptyStudioLanding(
 
             MobileStorageAndDraftsCard(
                 storageStats = tempStorageStats,
-                onClearTempClick = onClearTempStorage
+                onClearTempClick = onClearTempStorage,
+                onRefreshClick = onRefreshTempStorage
             )
 
             SavedProjectDraftsSection(
@@ -1873,6 +1892,7 @@ private fun ReadyStudioContent(
                 config = state.config,
                 onHardwareModeChange = viewModel::setHardwareMode,
                 onTargetFrameRateChange = viewModel::setTargetFrameRate,
+                onFrameInterpolationModeChange = viewModel::setFrameInterpolationMode,
                 onEnhance2K = { onOpenExportConfig(TargetResolution.RES_2K) },
                 onEnhance4K = { onOpenExportConfig(TargetResolution.RES_4K) }
             )
@@ -1897,11 +1917,16 @@ private fun ReadyStudioContent(
                 onTemporalDenoiseChange = viewModel::updateTemporalDenoise,
                 onTemporalDenoisePreviewToggle = viewModel::setTemporalDenoisePreviewEnabled,
                 onApplyPresetProfile = viewModel::applyEnhancementProfile,
+                onApplyColorGradingPreset = viewModel::applyColorGradingPreset,
                 onContrastChange = viewModel::updateContrast,
                 onSaturationChange = viewModel::updateSaturation,
                 onBrightnessChange = viewModel::updateBrightness,
                 onQualityChange = viewModel::setExportQuality,
                 onPreserveAudioToggle = viewModel::setPreserveAudio,
+                onAudioDenoiseChange = viewModel::setAudioDenoiseMode,
+                onAudioNormalizationChange = viewModel::setAudioNormalization,
+                onApplyAudioCleanupPreset = viewModel::applyAudioCleanupPreset,
+                onOpenAudioEditor = { onOpenEditTool(EditToolTab.AUDIO) },
                 onReset = viewModel::resetFilters
             )
         }

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -101,11 +102,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.AudioVolumeNormalizerProcessor
+import com.example.model.AudioCleanupPreset
 import com.example.model.AudioDenoiseMode
 import com.example.model.AudioNormalizationMode
 import com.example.model.CinemaLutEngine
 import com.example.model.CinemaLutParams
 import com.example.model.CinemaLutPreset
+import com.example.model.ColorGradingPreset
 import com.example.model.ContainerRemuxUiState
 import com.example.model.CropPreset
 import com.example.model.CropRect
@@ -319,15 +322,18 @@ fun EditToolsSheetContent(
     onWarmthChange: (Float) -> Unit,
     onSelectCinemaLut: (CinemaLutPreset) -> Unit,
     onSelectCustomLut: (CustomCinemaLutPreset) -> Unit,
+    onImportCubeLut: () -> Unit = {},
     onSaveCustomLut: (name: String, params: CinemaLutParams, editingId: String?) -> Unit,
     onDeleteCustomLut: (String) -> Unit,
     onCinemaLutIntensityChange: (Float) -> Unit,
+    onApplyColorGradingPreset: (ColorGradingPreset) -> Unit = {},
     onResetColors: () -> Unit,
     onPreserveAudioToggle: (Boolean) -> Unit,
     onAudioGainChange: (Float) -> Unit,
     onAudioNormalizationChange: (AudioNormalizationMode) -> Unit,
     onAudioDenoiseChange: (AudioDenoiseMode) -> Unit,
     onVocalClarityChange: (VocalClarityMode) -> Unit,
+    onApplyAudioCleanupPreset: (AudioCleanupPreset) -> Unit = {},
     onResetAudio: () -> Unit,
     onUpdateMetadata: (VideoMetadataEdit) -> Unit,
     onInspectForRemux: () -> Unit,
@@ -467,6 +473,7 @@ fun EditToolsSheetContent(
                     customLuts = customLuts,
                     onSelectCinemaLut = onSelectCinemaLut,
                     onSelectCustomLut = onSelectCustomLut,
+                    onImportCubeLut = onImportCubeLut,
                     onOpenLutCreator = {
                         editingCustomLut = null
                         showCustomLutCreator = true
@@ -522,6 +529,7 @@ fun EditToolsSheetContent(
                     onWarmthChange = onWarmthChange,
                     onSelectCinemaLut = onSelectCinemaLut,
                     onSelectCustomLut = onSelectCustomLut,
+                    onImportCubeLut = onImportCubeLut,
                     onOpenLutCreator = {
                         editingCustomLut = null
                         showCustomLutCreator = true
@@ -532,6 +540,7 @@ fun EditToolsSheetContent(
                     },
                     onDeleteCustomLut = onDeleteCustomLut,
                     onCinemaLutIntensityChange = onCinemaLutIntensityChange,
+                    onApplyColorGradingPreset = onApplyColorGradingPreset,
                     onResetColors = onResetColors
                 )
             }
@@ -545,6 +554,7 @@ fun EditToolsSheetContent(
                     onAudioNormalizationChange = onAudioNormalizationChange,
                     onAudioDenoiseChange = onAudioDenoiseChange,
                     onVocalClarityChange = onVocalClarityChange,
+                    onApplyAudioCleanupPreset = onApplyAudioCleanupPreset,
                     onResetAudio = onResetAudio
                 )
             }
@@ -644,11 +654,20 @@ private fun LiveEditPreviewCard(
             return@LaunchedEffect
         }
         val rendered = withContext(Dispatchers.Default) {
-            CinemaLutEngine.applyLutToBitmap(
-                source = src,
-                params = config.activeLutParams,
-                intensity = config.effectiveLutIntensity
-            )
+            val activeCustom = config.activeCustomLut
+            if (activeCustom != null) {
+                CinemaLutEngine.applyCustomLutToBitmap(
+                    source = src,
+                    preset = activeCustom,
+                    intensity = config.effectiveLutIntensity
+                )
+            } else {
+                CinemaLutEngine.applyLutToBitmap(
+                    source = src,
+                    params = config.activeLutParams,
+                    intensity = config.effectiveLutIntensity
+                )
+            }
         }
         val prev = gradedBitmap
         gradedBitmap = rendered
@@ -1002,6 +1021,7 @@ private fun LutToolSection(
     customLuts: List<CustomCinemaLutPreset>,
     onSelectCinemaLut: (CinemaLutPreset) -> Unit,
     onSelectCustomLut: (CustomCinemaLutPreset) -> Unit,
+    onImportCubeLut: () -> Unit,
     onOpenLutCreator: () -> Unit,
     onEditCustomLut: (CustomCinemaLutPreset) -> Unit,
     onDeleteCustomLut: (String) -> Unit,
@@ -1014,6 +1034,7 @@ private fun LutToolSection(
             customLuts = customLuts,
             onSelectCinemaLut = onSelectCinemaLut,
             onSelectCustomLut = onSelectCustomLut,
+            onImportCubeLut = onImportCubeLut,
             onOpenLutCreator = onOpenLutCreator,
             onEditCustomLut = onEditCustomLut,
             onDeleteCustomLut = onDeleteCustomLut,
@@ -1037,10 +1058,12 @@ private fun ColorAdjustToolSection(
     onWarmthChange: (Float) -> Unit,
     onSelectCinemaLut: (CinemaLutPreset) -> Unit,
     onSelectCustomLut: (CustomCinemaLutPreset) -> Unit,
+    onImportCubeLut: () -> Unit,
     onOpenLutCreator: () -> Unit,
     onEditCustomLut: (CustomCinemaLutPreset) -> Unit,
     onDeleteCustomLut: (String) -> Unit,
     onCinemaLutIntensityChange: (Float) -> Unit,
+    onApplyColorGradingPreset: (ColorGradingPreset) -> Unit = {},
     onResetColors: () -> Unit
 ) {
     val colors = StudioTheme.colors
@@ -1051,6 +1074,12 @@ private fun ColorAdjustToolSection(
             config = config
         )
 
+        // One-Tap Cinematic Color Grading Presets (Cinematic, Warm, Cool, Vivid)
+        ColorGradingPresetsCard(
+            config = config,
+            onSelectPreset = onApplyColorGradingPreset
+        )
+
         // Cinema LUT Preset Selector Card (also accessible directly via the dedicated LUT tab)
         CinemaLutPresetCard(
             previewFrame = previewFrame,
@@ -1058,6 +1087,7 @@ private fun ColorAdjustToolSection(
             customLuts = customLuts,
             onSelectCinemaLut = onSelectCinemaLut,
             onSelectCustomLut = onSelectCustomLut,
+            onImportCubeLut = onImportCubeLut,
             onOpenLutCreator = onOpenLutCreator,
             onEditCustomLut = onEditCustomLut,
             onDeleteCustomLut = onDeleteCustomLut,
@@ -1137,12 +1167,138 @@ private fun ColorAdjustToolSection(
 }
 
 @Composable
+private fun ColorGradingPresetsCard(
+    config: EnhancementConfig,
+    onSelectPreset: (ColorGradingPreset) -> Unit
+) {
+    val colors = StudioTheme.colors
+    val activePreset = remember(config) { ColorGradingPreset.matchConfig(config) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MovieFilter,
+                        contentDescription = "Color grading presets",
+                        tint = colors.accentCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Color Grading Presets",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary
+                    )
+                }
+                Text(
+                    text = activePreset?.label ?: "Custom",
+                    style = MonoMetricStyle,
+                    color = if (activePreset != null) colors.accentCyan else colors.textSecondary,
+                    modifier = Modifier.testTag("active_color_grade_label")
+                )
+            }
+
+            val rows = remember { ColorGradingPreset.entries.chunked(2) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowPresets.forEach { preset ->
+                            val isSelected = activePreset == preset
+                            val shape = RoundedCornerShape(12.dp)
+                            val swatchBrush = remember(preset) {
+                                Brush.horizontalGradient(preset.swatchColors.map { Color(it) })
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(shape)
+                                    .background(
+                                        if (isSelected) colors.accentCyan.copy(alpha = 0.14f)
+                                        else colors.panel
+                                    )
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) colors.accentCyan else colors.border.copy(alpha = 0.7f),
+                                        shape = shape
+                                    )
+                                    .clickable { onSelectPreset(preset) }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                                    .testTag("color_grade_preset_${preset.name.lowercase()}"),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchBrush)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "${preset.label} preset active",
+                                            tint = colors.accentCyan,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CinemaLutPresetCard(
     previewFrame: Bitmap?,
     config: EnhancementConfig,
     customLuts: List<CustomCinemaLutPreset>,
     onSelectCinemaLut: (CinemaLutPreset) -> Unit,
     onSelectCustomLut: (CustomCinemaLutPreset) -> Unit,
+    onImportCubeLut: () -> Unit,
     onOpenLutCreator: () -> Unit,
     onEditCustomLut: (CustomCinemaLutPreset) -> Unit,
     onDeleteCustomLut: (String) -> Unit,
@@ -1198,9 +1354,9 @@ private fun CinemaLutPresetCard(
             val scaledBase = Bitmap.createScaledBitmap(source, thumbW, thumbH, true)
             val map = linkedMapOf<String, Bitmap>()
             customLuts.forEach { custom ->
-                map[custom.id] = CinemaLutEngine.applyLutToBitmap(
+                map[custom.id] = CinemaLutEngine.applyCustomLutToBitmap(
                     source = scaledBase,
-                    params = custom.params,
+                    preset = custom,
                     intensity = 1f
                 )
             }
@@ -1273,51 +1429,86 @@ private fun CinemaLutPresetCard(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (config.isLutActive) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.accentCyan.copy(alpha = 0.14f))
-                                    .border(1.dp, colors.accentCyan.copy(alpha = 0.45f), CircleShape)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "${(config.effectiveLutIntensity * 100f).roundToInt()}%",
-                                    style = MonoMetricStyle,
-                                    color = colors.accentCyan
-                                )
-                            }
-                        }
-
-                        Row(
+                    if (config.isLutActive) {
+                        Box(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
-                                .background(CapCutAqua.copy(alpha = 0.16f))
-                                .border(1.dp, CapCutAqua.copy(alpha = 0.55f), CircleShape)
-                                .clickable(onClick = onOpenLutCreator)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("open_custom_lut_creator_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .background(colors.accentCyan.copy(alpha = 0.14f))
+                                .border(1.dp, colors.accentCyan.copy(alpha = 0.45f), CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Create custom 3D LUT",
-                                tint = colors.accentCyan,
-                                modifier = Modifier.size(15.dp)
-                            )
                             Text(
-                                text = "Create LUT",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.accentCyan,
-                                fontWeight = FontWeight.Bold
+                                text = "${(config.effectiveLutIntensity * 100f).roundToInt()}%",
+                                style = MonoMetricStyle,
+                                color = colors.accentCyan
                             )
                         }
+                    }
+                }
+
+                // Import .cube & Create LUT actions
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.panel)
+                            .border(1.dp, colors.accentCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onImportCubeLut)
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                            .testTag("import_cube_lut_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = "Import .cube LUT file",
+                            tint = colors.accentCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Import .cube",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accentCyan,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CapCutAqua.copy(alpha = 0.16f))
+                            .border(1.dp, CapCutAqua.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenLutCreator)
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                            .testTag("open_custom_lut_creator_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Create custom 3D LUT",
+                            tint = colors.accentCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Create LUT",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accentCyan,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
 
@@ -1350,6 +1541,7 @@ private fun CinemaLutPresetCard(
                             thumbnail = customThumbnails[customPreset.id],
                             selected = isSelected,
                             isCustom = true,
+                            badgeText = if (customPreset.isCubeLut) "${customPreset.cubeSize}³" else "3D",
                             testTag = "custom_lut_preset_${customPreset.id}",
                             onClick = { onSelectCustomLut(customPreset) }
                         )
@@ -1397,24 +1589,30 @@ private fun CinemaLutPresetCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Saved Personal 3D LUT",
+                                text = if (activeCustom.isCubeLut) {
+                                    "Imported .cube 3D LUT (${activeCustom.cubeSize}³)"
+                                } else {
+                                    "Saved Personal 3D LUT"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            TextButton(
-                                onClick = { onEditCustomLut(activeCustom) },
-                                modifier = Modifier.testTag("edit_active_custom_lut_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "Edit custom LUT",
-                                    tint = colors.accentCyan,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Edit", style = MaterialTheme.typography.labelSmall, color = colors.accentCyan)
+                            if (!activeCustom.isCubeLut) {
+                                TextButton(
+                                    onClick = { onEditCustomLut(activeCustom) },
+                                    modifier = Modifier.testTag("edit_active_custom_lut_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit custom LUT",
+                                        tint = colors.accentCyan,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Edit", style = MaterialTheme.typography.labelSmall, color = colors.accentCyan)
+                                }
                             }
                             TextButton(
                                 onClick = { onDeleteCustomLut(activeCustom.id) },
@@ -1493,6 +1691,7 @@ private fun CinemaLutFilmstripItem(
     thumbnail: Bitmap?,
     selected: Boolean,
     isCustom: Boolean,
+    badgeText: String = "3D",
     testTag: String,
     onClick: () -> Unit
 ) {
@@ -1542,7 +1741,7 @@ private fun CinemaLutFilmstripItem(
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
                     Text(
-                        text = "3D",
+                        text = badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = CapCutDarkInk,
                         fontWeight = FontWeight.ExtraBold
@@ -1678,6 +1877,7 @@ private fun AudioAdjustToolSection(
     onAudioNormalizationChange: (AudioNormalizationMode) -> Unit,
     onAudioDenoiseChange: (AudioDenoiseMode) -> Unit,
     onVocalClarityChange: (VocalClarityMode) -> Unit,
+    onApplyAudioCleanupPreset: (AudioCleanupPreset) -> Unit,
     onResetAudio: () -> Unit
 ) {
     val colors = StudioTheme.colors
@@ -1752,6 +1952,69 @@ private fun AudioAdjustToolSection(
                         uncheckedBorderColor = colors.border
                     )
                 )
+            }
+
+            HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+            // Quick Audio Cleanup Presets (Noise Reduction + Normalization + Vocal Clarity)
+            val activeCleanupPreset = AudioCleanupPreset.matchConfig(config)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Quick Cleanup Presets",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (hasAudio) colors.textPrimary else colors.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AudioCleanupPreset.entries.forEach { preset ->
+                        val selected = audioActive && activeCleanupPreset == preset
+                        val shape = RoundedCornerShape(12.dp)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(shape)
+                                .background(
+                                    if (selected) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) colors.accentCyan else colors.border,
+                                    shape = shape
+                                )
+                                .clickable(enabled = hasAudio) { onApplyAudioCleanupPreset(preset) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                .testTag("edit_audio_preset_${preset.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    !hasAudio -> colors.textSecondary.copy(alpha = 0.45f)
+                                    selected -> colors.textPrimary
+                                    else -> colors.textSecondary
+                                },
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = preset.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    !hasAudio -> colors.textSecondary.copy(alpha = 0.35f)
+                                    selected -> colors.accentCyan
+                                    else -> colors.textSecondary.copy(alpha = 0.8f)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = colors.border.copy(alpha = 0.7f))

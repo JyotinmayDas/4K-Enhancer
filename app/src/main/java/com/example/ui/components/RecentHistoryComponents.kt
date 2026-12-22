@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.HorizontalDivider
@@ -495,12 +496,30 @@ private fun formatHistoryDate(epochMs: Long): String {
 fun MobileStorageAndDraftsCard(
     storageStats: com.example.engine.MobileTempStorageStats,
     onClearTempClick: () -> Unit,
+    onRefreshClick: (() -> Unit)? = null,
+    initiallyExpanded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = StudioTheme.colors
+    var breakdownExpanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val totalAppBytes = storageStats.totalAppBytes
+    val reclaimableBytes = storageStats.reclaimableBytes
+    val canClean = reclaimableBytes > 0L
+    val categories = storageStats.categories
+
+    fun colorForCategory(id: com.example.engine.StorageCategoryId): Color = when (id) {
+        com.example.engine.StorageCategoryId.PREVIEW_CACHE -> colors.warning
+        com.example.engine.StorageCategoryId.TEMP_EXPORTS -> colors.error.copy(alpha = 0.85f)
+        com.example.engine.StorageCategoryId.PROJECT_DRAFTS -> colors.accentCyan
+        com.example.engine.StorageCategoryId.CUSTOM_LUTS -> colors.accentCyanMid
+        com.example.engine.StorageCategoryId.RENDERED_EXPORTS -> colors.success
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("storage_breakdown_card"),
+        shape = RoundedCornerShape(18.dp),
         color = colors.card,
         border = BorderStroke(1.dp, colors.border)
     ) {
@@ -508,8 +527,9 @@ fun MobileStorageAndDraftsCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Header row with total usage & refresh action
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -517,80 +537,309 @@ fun MobileStorageAndDraftsCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = "Mobile temp storage",
-                        tint = colors.accentCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(colors.accentCyan.copy(alpha = 0.14f))
+                            .border(
+                                width = 1.dp,
+                                color = colors.accentCyan.copy(alpha = 0.30f),
+                                shape = RoundedCornerShape(11.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = "Storage breakdown",
+                            tint = colors.accentCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            text = "Mobile Temp & Project Storage",
+                            text = "Storage Breakdown",
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                         Text(
-                            text = storageStats.storageRootLabel,
+                            text = "${VideoMetadataExtractor.formatFileSize(totalAppBytes)} used  •  ${VideoMetadataExtractor.formatFileSize(storageStats.availableDeviceBytes)} free",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("storage_total_summary_text")
                         )
                     }
                 }
 
-                Box(
+                if (onRefreshClick != null) {
+                    IconButton(
+                        onClick = onRefreshClick,
+                        modifier = Modifier.testTag("storage_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh storage usage",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+
+            // Proportional segmented usage bar
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
+                        .fillMaxWidth()
+                        .height(10.dp)
                         .clip(CircleShape)
                         .background(colors.panel)
-                        .border(1.dp, colors.border, CircleShape)
-                        .clickable(onClick = onClearTempClick)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("clear_temp_storage_button"),
-                    contentAlignment = Alignment.Center
+                        .border(1.dp, colors.border.copy(alpha = 0.5f), CircleShape),
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                 ) {
-                    Text(
-                        text = "Clear Temp",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.accentCyan,
-                        fontWeight = FontWeight.Bold
+                    if (totalAppBytes <= 0L) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .background(colors.border.copy(alpha = 0.25f))
+                        )
+                    } else {
+                        categories.forEach { category ->
+                            val fraction = category.shareOf(totalAppBytes)
+                            if (fraction > 0.005f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(fraction.coerceAtLeast(0.03f))
+                                        .height(10.dp)
+                                        .background(colorForCategory(category.id))
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Compact top metrics row (Cache / Temp Exports / Saved)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StorageStatPill(
+                        label = "Cache",
+                        value = VideoMetadataExtractor.formatFileSize(storageStats.previewCacheBytes),
+                        accent = colors.warning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StorageStatPill(
+                        label = "Temp Exports",
+                        value = VideoMetadataExtractor.formatFileSize(storageStats.tempExportBytes),
+                        accent = colors.error.copy(alpha = 0.90f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    StorageStatPill(
+                        label = "Saved",
+                        value = VideoMetadataExtractor.formatFileSize(
+                            storageStats.projectDraftBytes + storageStats.customLutBytes + storageStats.renderedOutputsBytes
+                        ),
+                        accent = colors.success,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
 
+            // Expandable per-category breakdown toggle
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.panel.copy(alpha = 0.55f))
+                    .clickable { breakdownExpanded = !breakdownExpanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("storage_breakdown_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                StorageStatPill(
-                    label = "Temp Cache",
-                    value = VideoMetadataExtractor.formatFileSize(storageStats.tempCacheBytes),
-                    accent = colors.warning,
-                    modifier = Modifier.weight(1f)
+                Text(
+                    text = if (breakdownExpanded) "Hide detailed breakdown" else "Show detailed breakdown (${categories.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    fontWeight = FontWeight.Medium
                 )
-                StorageStatPill(
-                    label = "Drafts",
-                    value = VideoMetadataExtractor.formatFileSize(storageStats.projectDraftBytes),
-                    accent = colors.accentCyan,
-                    modifier = Modifier.weight(1f)
-                )
-                StorageStatPill(
-                    label = "Rendered",
-                    value = VideoMetadataExtractor.formatFileSize(storageStats.renderedOutputsBytes),
-                    accent = colors.success,
-                    modifier = Modifier.weight(1f)
+                Icon(
+                    imageVector = if (breakdownExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (breakdownExpanded) "Collapse breakdown" else "Expand breakdown",
+                    tint = colors.accentCyan,
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
+            AnimatedVisibility(
+                visible = breakdownExpanded,
+                enter = expandVertically(),
+                exit = shrinkVertically()
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEach { cat ->
+                        val catColor = colorForCategory(cat.id)
+                        val sharePct = if (totalAppBytes > 0L) {
+                            (cat.shareOf(totalAppBytes) * 100f).toInt()
+                        } else 0
+                        StorageCategoryRow(
+                            category = cat,
+                            dotColor = catColor,
+                            percentShare = sharePct
+                        )
+                    }
+
+                    if (storageStats.totalDeviceBytes > 0L) {
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Device storage free",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = "${VideoMetadataExtractor.formatFileSize(storageStats.availableDeviceBytes)} of ${VideoMetadataExtractor.formatFileSize(storageStats.totalDeviceBytes)}",
+                                style = MonoMetricStyle,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // One-tap cleanup CTA
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (canClean) colors.accentCyan.copy(alpha = 0.16f) else colors.panel
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (canClean) colors.accentCyan.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .clickable(enabled = canClean, onClick = onClearTempClick)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("clear_temp_storage_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = if (canClean) Icons.Rounded.DeleteOutline else Icons.Rounded.CheckCircle,
+                    contentDescription = if (canClean) "Clean up cache and temporary exports" else "Storage is clean",
+                    tint = if (canClean) colors.accentCyan else colors.success,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                    text = if (canClean) {
+                        "Clean Cache & Temp • ${VideoMetadataExtractor.formatFileSize(reclaimableBytes)}"
+                    } else {
+                        "All Clean • No Temp Files"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canClean) colors.textPrimary else colors.textSecondary,
+                    fontWeight = if (canClean) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageCategoryRow(
+    category: com.example.engine.StorageCategoryBreakdown,
+    dotColor: Color,
+    percentShare: Int
+) {
+    val colors = StudioTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(colors.panel.copy(alpha = 0.72f))
+            .border(1.dp, colors.border.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .testTag("storage_row_${category.id.name.lowercase()}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = category.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (category.isCleanable) "Cleanable" else "Kept",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (category.isCleanable) dotColor else colors.textSecondary.copy(alpha = 0.8f),
+                        maxLines = 1
+                    )
+                }
+                val fileLabel = if (category.fileCount == 1) "1 file" else "${category.fileCount} files"
+                Text(
+                    text = "$fileLabel • ${category.subtitle}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
             Text(
-                text = "Free on device: ${VideoMetadataExtractor.formatFileSize(storageStats.availableDeviceBytes)}",
+                text = VideoMetadataExtractor.formatFileSize(category.bytes),
                 style = MonoMetricStyle,
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "$percentShare%",
+                style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary
             )
         }
@@ -613,12 +862,24 @@ private fun StorageStatPill(
             .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary,
-            maxLines = 1
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         Text(
             text = value,
             style = MonoMetricStyle,

@@ -37,6 +37,7 @@ import com.example.model.CinemaLutEngine
 import com.example.model.CinemaLutParams
 import com.example.model.CinemaLutPreset
 import com.example.model.ClarityAnalysisState
+import com.example.model.ColorGradingPreset
 import com.example.model.ContainerRemuxUiState
 import com.example.model.CropPreset
 import com.example.model.CropRect
@@ -48,7 +49,9 @@ import com.example.model.EnhancementConfig
 import com.example.model.EnhancementPresetProfile
 import com.example.model.ExportAudioCodec
 import com.example.model.ExportContainerFormat
+import com.example.model.ExportVideoCodec
 import com.example.model.ExportFrameRate
+import com.example.model.FrameInterpolationMode
 import com.example.model.ExportQuality
 import com.example.model.HardwareTelemetryHistory
 import com.example.model.HardwareTelemetryMath
@@ -223,13 +226,21 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         val savedFpsValue = prefs.getInt(KEY_TARGET_FPS, ExportFrameRate.FPS_30.fps)
         val savedFps = ExportFrameRate.entries.firstOrNull { it.fps == savedFpsValue }
             ?: ExportFrameRate.FPS_30
+        val savedInterpName = prefs.getString(KEY_FRAME_INTERP_MODE, FrameInterpolationMode.OPTICAL_FLOW.name)
+        val savedInterp = FrameInterpolationMode.entries.firstOrNull { it.name == savedInterpName }
+            ?: FrameInterpolationMode.OPTICAL_FLOW
+        val savedVideoCodecName = prefs.getString(KEY_VIDEO_CODEC, ExportVideoCodec.H264.name)
+        val savedVideoCodec = ExportVideoCodec.entries.firstOrNull { it.name == savedVideoCodecName }
+            ?: ExportVideoCodec.H264
         return EnhancementConfig(
             autoUnsharpEnabled = savedAutoUnsharp,
             performanceMode = savedMode,
             powerSaveMode = savedPowerSave,
             autoThermalGuard = savedGuard,
             hardwareMode = savedHardware,
-            targetFrameRate = savedFps
+            targetFrameRate = savedFps,
+            frameInterpolationMode = savedInterp,
+            exportVideoCodec = savedVideoCodec
         )
     }
 
@@ -701,6 +712,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         updateConfig { it.copy(warmthDelta = delta.coerceIn(-0.30f, 0.30f)) }
     }
 
+    fun applyColorGradingPreset(preset: ColorGradingPreset) {
+        updateConfig { preset.applyTo(it) }
+    }
+
     fun selectCinemaLut(preset: CinemaLutPreset) {
         updateConfig { it.copy(cinemaLut = preset, activeCustomLut = null) }
     }
@@ -752,10 +767,83 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         return saved
     }
 
+    fun importCustomCubeLut(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = getApplication<Application>().contentResolver
+                    val displayName = resolveDocumentDisplayName(resolver, uri)
+                        ?.substringBeforeLast('.')
+                        ?.trim()
+                        ?.ifBlank { "Imported LUT" }
+                        ?: "Imported LUT"
+
+                    val rawText = resolver.openInputStream(uri)?.use { input ->
+                        val maxBytes = com.example.model.CubeLut3D.MAX_CUBE_FILE_BYTES
+                        val buffer = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IllegalArgumentException("LUT file exceeds the 12 MB limit.")
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    } ?: throw IllegalArgumentException("Could not read the selected .cube file.")
+
+                    val parsed = com.example.model.CubeLutParser.parseCube(rawText, displayName)
+                    val id = "cube_${UUID.randomUUID()}"
+                    val savedPath = customLutRepository.saveCubeFile(id, parsed)
+                    val swatches = parsed.extractSwatchColors()
+                    val cleanTitle = parsed.title.trim().ifBlank { displayName }.take(40)
+                    val preset = CustomCinemaLutPreset(
+                        id = id,
+                        name = cleanTitle,
+                        tagline = "${parsed.size}³ .cube",
+                        params = com.example.model.CinemaLutParams.identity().copyWith(swatchColors = swatches),
+                        createdAtMs = System.currentTimeMillis(),
+                        cubeFilePath = savedPath,
+                        cubeSize = parsed.size
+                    )
+                    val updatedList = listOf(preset) + _customLuts.value.filterNot { it.id == preset.id }
+                    customLutRepository.saveAll(updatedList)
+                    preset to updatedList
+                }
+            }
+            result
+                .onSuccess { (preset, updatedList) ->
+                    _customLuts.value = updatedList
+                    selectCustomCinemaLut(preset)
+                    _events.tryEmit(
+                        UiEvent.ShowMessage("Imported ${preset.cubeSize}³ LUT \"${preset.name}\"")
+                    )
+                }
+                .onFailure { err ->
+                    _events.tryEmit(
+                        UiEvent.ShowMessage(err.message ?: "Failed to import .cube LUT file.")
+                    )
+                }
+        }
+    }
+
+    private fun resolveDocumentDisplayName(resolver: android.content.ContentResolver, uri: Uri): String? {
+        return runCatching {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: uri.lastPathSegment
+    }
+
     fun deleteCustomLutPreset(presetId: String) {
         val target = _customLuts.value.firstOrNull { it.id == presetId }
         val updatedList = _customLuts.value.filterNot { it.id == presetId }
         customLutRepository.saveAll(updatedList)
+        customLutRepository.deleteCubeFile(target?.cubeFilePath)
         _customLuts.value = updatedList
         if (currentConfig.activeCustomLut?.id == presetId) {
             updateConfig { it.copy(activeCustomLut = null) }
@@ -851,6 +939,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         updateConfig { it.copy(vocalClarity = mode) }
     }
 
+    fun applyAudioCleanupPreset(preset: com.example.model.AudioCleanupPreset) {
+        updateConfig { preset.applyTo(it) }
+    }
+
     fun updateTrimRange(startMs: Long, endMs: Long) {
         val totalDuration = currentSource?.durationMs ?: 0L
         if (totalDuration <= 0L) return
@@ -918,6 +1010,11 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         updateConfig { it.copy(targetFrameRate = frameRate) }
     }
 
+    fun setFrameInterpolationMode(mode: FrameInterpolationMode) {
+        prefs.edit().putString(KEY_FRAME_INTERP_MODE, mode.name).apply()
+        updateConfig { it.copy(frameInterpolationMode = mode) }
+    }
+
     fun setExportQuality(quality: ExportQuality) {
         updateConfig { it.copy(exportQuality = quality, customBitrateMbps = null) }
     }
@@ -928,7 +1025,9 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         audioCodec: ExportAudioCodec,
         containerFormat: ExportContainerFormat,
         hardwareMode: OfflineHardwareMode = currentConfig.hardwareMode,
-        targetFrameRate: ExportFrameRate = currentConfig.targetFrameRate
+        targetFrameRate: ExportFrameRate = currentConfig.targetFrameRate,
+        frameInterpolationMode: FrameInterpolationMode = currentConfig.frameInterpolationMode,
+        videoCodec: ExportVideoCodec = currentConfig.exportVideoCodec
     ) {
         val normalizedAudio = if (containerFormat == ExportContainerFormat.MP4 && audioCodec == ExportAudioCodec.PCM) {
             ExportAudioCodec.AAC
@@ -939,6 +1038,11 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             ExportContainerFormat.MKV
         } else {
             containerFormat
+        }
+        val normalizedVideoCodec = if (normalizedContainer == ExportContainerFormat.MKV) {
+            ExportVideoCodec.H264
+        } else {
+            videoCodec
         }
         val clampedBitrate = customBitrateMbps?.coerceIn(
             EnhancementConfig.minBitrateMbpsFor(target),
@@ -955,6 +1059,8 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         prefs.edit()
             .putString(KEY_HARDWARE_MODE, hardwareMode.name)
             .putInt(KEY_TARGET_FPS, targetFrameRate.fps)
+            .putString(KEY_FRAME_INTERP_MODE, frameInterpolationMode.name)
+            .putString(KEY_VIDEO_CODEC, normalizedVideoCodec.name)
             .apply()
 
         updateConfig {
@@ -963,8 +1069,10 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
                 customBitrateMbps = clampedBitrate,
                 exportAudioCodec = normalizedAudio,
                 exportContainerFormat = normalizedContainer,
+                exportVideoCodec = normalizedVideoCodec,
                 hardwareMode = hardwareMode,
-                targetFrameRate = targetFrameRate
+                targetFrameRate = targetFrameRate,
+                frameInterpolationMode = frameInterpolationMode
             )
         }
     }
@@ -975,7 +1083,9 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         audioCodec: ExportAudioCodec,
         containerFormat: ExportContainerFormat,
         hardwareMode: OfflineHardwareMode = currentConfig.hardwareMode,
-        targetFrameRate: ExportFrameRate = currentConfig.targetFrameRate
+        targetFrameRate: ExportFrameRate = currentConfig.targetFrameRate,
+        frameInterpolationMode: FrameInterpolationMode = currentConfig.frameInterpolationMode,
+        videoCodec: ExportVideoCodec = currentConfig.exportVideoCodec
     ) {
         setCustomExportSettings(
             target = target,
@@ -983,7 +1093,9 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
             audioCodec = audioCodec,
             containerFormat = containerFormat,
             hardwareMode = hardwareMode,
-            targetFrameRate = targetFrameRate
+            targetFrameRate = targetFrameRate,
+            frameInterpolationMode = frameInterpolationMode,
+            videoCodec = videoCodec
         )
         if (currentSource != null) {
             startEnhancement(target)
@@ -2284,6 +2396,8 @@ class EnhanceViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_BATCH_AUTO_SAVE = "batch_auto_save_enabled"
         private const val KEY_HARDWARE_MODE = "offline_hardware_mode"
         private const val KEY_TARGET_FPS = "export_target_fps"
+        private const val KEY_FRAME_INTERP_MODE = "frame_interpolation_mode"
+        private const val KEY_VIDEO_CODEC = "export_video_codec"
         private const val KEY_HUD_ENABLED = "telemetry_hud_enabled"
         private const val KEY_HUD_EXPANDED = "telemetry_hud_expanded"
         private const val KEY_BACKGROUND_EXPORT_ENABLED = "background_export_enabled"

@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.content.Context
+import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -251,7 +252,12 @@ class VideoEnhancerEngine(private val context: Context) {
                 }
             }
             videoEffects.add(glEffect)
-            videoEffects.add(FrameRatePacerGlEffect(config.targetFrameRate))
+            videoEffects.add(
+                FrameRatePacerGlEffect(
+                    targetFrameRate = config.targetFrameRate,
+                    interpolationMode = config.frameInterpolationMode
+                )
+            )
 
             if (
                 config.preserveAudio &&
@@ -345,6 +351,16 @@ class VideoEnhancerEngine(private val context: Context) {
                 .setEnableFallback(true)
                 .build()
 
+            val requestedVideoCodec = config.effectiveExportVideoCodec()
+            val canUseHevc = !safeEncoderFallback &&
+                requestedVideoCodec == com.example.model.ExportVideoCodec.H265 &&
+                isVideoEncoderSupported(MimeTypes.VIDEO_H265, expectedW, expectedH)
+            val appliedVideoCodec = if (canUseHevc) {
+                com.example.model.ExportVideoCodec.H265
+            } else {
+                com.example.model.ExportVideoCodec.H264
+            }
+
             val listener = object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     stopProgressPolling()
@@ -378,7 +394,11 @@ class VideoEnhancerEngine(private val context: Context) {
                             expectedH = expectedH,
                             expectedDurationMs = expectedDurationMs,
                             target = target,
-                            config = config,
+                            config = config.copy(
+                                exportContainerFormat = effectiveContainer,
+                                exportAudioCodec = effectiveAudioCodec,
+                                exportVideoCodec = appliedVideoCodec
+                            ),
                             onProgress = onProgress,
                             onCompleted = onCompleted
                         )
@@ -517,8 +537,9 @@ class VideoEnhancerEngine(private val context: Context) {
             }
 
             try {
+                val effectiveVideoMime = appliedVideoCodec.mimeType
                 val transformer = Transformer.Builder(context)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .setVideoMimeType(effectiveVideoMime)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
                     .setEncoderFactory(encoderFactory)
                     .addListener(listener)
@@ -533,7 +554,7 @@ class VideoEnhancerEngine(private val context: Context) {
                 onProgress(
                     EnhancementProgressUpdate(
                         progressPercent = 0,
-                        stageLabel = "Initializing GPU Lanczos @ ${config.targetFrameRate.fps} FPS...",
+                        stageLabel = "Initializing GPU Lanczos (${appliedVideoCodec.shortLabel} @ ${config.targetFrameRate.fps} FPS)...",
                         elapsedMs = 0L,
                         estimatedRemainingMs = null,
                         thermalSnapshot = initialThermal
@@ -544,7 +565,7 @@ class VideoEnhancerEngine(private val context: Context) {
                 startProgressPolling(
                     transformer = transformer,
                     target = target,
-                    config = config,
+                    config = config.copy(exportVideoCodec = appliedVideoCodec),
                     startElapsedMs = startElapsedMs,
                     isTwoStageMkv = effectiveContainer == ExportContainerFormat.MKV,
                     onProgress = onProgress
@@ -718,9 +739,12 @@ class VideoEnhancerEngine(private val context: Context) {
                                 } else null,
                                 audioEnhanceActive = config.preserveAudio &&
                                     (config.audioDenoise != com.example.model.AudioDenoiseMode.OFF ||
-                                        config.vocalClarity != com.example.model.VocalClarityMode.OFF),
+                                        config.vocalClarity != com.example.model.VocalClarityMode.OFF ||
+                                        config.audioNormalization != com.example.model.AudioNormalizationMode.OFF ||
+                                        kotlin.math.abs(config.audioGainDb) >= 0.05f),
                                 containerLabel = config.effectiveExportContainer().label,
                                 audioCodecLabel = config.exportAudioCodec.label,
+                                videoCodecLabel = config.effectiveExportVideoCodec().shortLabel,
                                 hardwareLabel = config.hardwareMode.shortLabel,
                                 targetFps = config.targetFrameRate.fps
                             ),
@@ -767,6 +791,7 @@ class VideoEnhancerEngine(private val context: Context) {
         audioEnhanceActive: Boolean,
         containerLabel: String,
         audioCodecLabel: String,
+        videoCodecLabel: String,
         hardwareLabel: String,
         targetFps: Int
     ): String {
@@ -803,9 +828,9 @@ class VideoEnhancerEngine(private val context: Context) {
                 audioEnhanceActive ->
                     "Denoising multi-band & clarifying vocal $audioCodecLabel audio..."
                 speedLabel != null ->
-                    "Encoding H.264 (${targetFps}fps) & ${speedLabel} $audioCodecLabel audio..."
+                    "Encoding $videoCodecLabel (${targetFps}fps) & ${speedLabel} $audioCodecLabel audio..."
                 else ->
-                    "Encoding H.264 (${targetFps}fps) & $audioCodecLabel audio..."
+                    "Encoding $videoCodecLabel (${targetFps}fps) & $audioCodecLabel audio..."
             }
             else -> "Muxing & finalizing $containerLabel (${targetFps}fps)..."
         }
@@ -858,5 +883,28 @@ class VideoEnhancerEngine(private val context: Context) {
     companion object {
         const val EXPORT_DIR_NAME = "enhanced_history"
         private const val PROGRESS_POLL_INTERVAL_MS = 200L
+
+        /**
+         * Probes regular on-device MediaCodec encoders to verify whether the given MIME type
+         * (e.g., video/hevc or video/avc) supports encoding at the requested output dimensions.
+         */
+        fun isVideoEncoderSupported(mimeType: String, width: Int, height: Int): Boolean {
+            return try {
+                val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                val safeW = width.coerceAtLeast(2)
+                val safeH = height.coerceAtLeast(2)
+                codecList.codecInfos.any { info ->
+                    if (!info.isEncoder) return@any false
+                    val typeMatch = info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+                    if (!typeMatch) return@any false
+                    val caps = runCatching { info.getCapabilitiesForType(mimeType) }.getOrNull()
+                        ?: return@any false
+                    val videoCaps = caps.videoCapabilities ?: return@any false
+                    videoCaps.isSizeSupported(safeW, safeH) || videoCaps.isSizeSupported(safeH, safeW)
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 }

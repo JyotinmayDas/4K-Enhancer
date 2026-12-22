@@ -46,6 +46,12 @@ object CustomLutCodec {
         appendKeyLongList(sb, "swatchColors", p.swatchColors); sb.append(',')
         appendKeyFloatArray(sb, "toneCurve", p.toneCurve); sb.append(',')
         appendKeyFloatArray(sb, "saturationCurve", p.saturationCurve)
+        if (!preset.cubeFilePath.isNullOrBlank()) {
+            sb.append(',')
+            appendKeyString(sb, "cubeFilePath", preset.cubeFilePath)
+            sb.append(',')
+            appendKeyLong(sb, "cubeSize", preset.cubeSize.toLong())
+        }
         sb.append('}')
     }
 
@@ -143,6 +149,8 @@ object CustomLutCodec {
             var swatches = listOf(0xFF283747L, 0xFF00D2E6L, 0xFFB8F1EDL)
             var toneCurve = CinemaLutParams.IDENTITY_TONE_CURVE.copyOf()
             var satCurve = CinemaLutParams.IDENTITY_SAT_CURVE.copyOf()
+            var cubeFilePath: String? = null
+            var cubeSize = 0
 
             skipWs()
             if (peek() != '}') {
@@ -166,6 +174,8 @@ object CustomLutCodec {
                         "swatchColors" -> swatches = readLongList()
                         "toneCurve" -> toneCurve = readFloatArray(5, toneCurve)
                         "saturationCurve" -> satCurve = readFloatArray(5, satCurve)
+                        "cubeFilePath" -> cubeFilePath = readString().ifBlank { null }
+                        "cubeSize" -> cubeSize = readNumber().toInt()
                         else -> skipValue()
                     }
                     skipWs()
@@ -200,7 +210,9 @@ object CustomLutCodec {
                 name = name.ifBlank { "Custom LUT" },
                 tagline = tagline.ifBlank { "Custom 3D LUT" },
                 params = params,
-                createdAtMs = createdAtMs
+                createdAtMs = createdAtMs,
+                cubeFilePath = cubeFilePath,
+                cubeSize = cubeSize
             )
         }
 

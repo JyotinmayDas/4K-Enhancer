@@ -97,13 +97,20 @@ class VideoExportForegroundService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancelHandler?.invoke()
+        releaseWakeLock()
+        stopForegroundSafely(removeNotification = true)
+        stopSelf(startId)
+    }
+
     private fun startForegroundSafely(notification: Notification) {
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 startForeground(
                     PROGRESS_NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
                 )
             } else {
                 startForeground(PROGRESS_NOTIFICATION_ID, notification)

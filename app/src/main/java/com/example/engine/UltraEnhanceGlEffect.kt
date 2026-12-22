@@ -51,6 +51,36 @@ class UltraEnhanceGlEffect(
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean = false
 
     companion object {
+        internal fun uploadCubeLutAtlasTexture(lut: com.example.model.CubeLut3D): Int {
+            return runCatching {
+                val atlasW = lut.size * lut.size
+                val atlasH = lut.size
+                val buffer = lut.toAtlasRgbaBuffer()
+                val texIds = IntArray(1)
+                GLES20.glGenTextures(1, texIds, 0)
+                val texId = texIds[0]
+                if (texId == 0) return 0
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D,
+                    0,
+                    GLES20.GL_RGBA,
+                    atlasW,
+                    atlasH,
+                    0,
+                    GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE,
+                    buffer
+                )
+                texId
+            }.getOrDefault(0)
+        }
+
         internal const val ENHANCE_VERTEX_SHADER = """
             attribute vec4 aFramePosition;
             varying vec2 vTexSamplingCoord;
@@ -95,6 +125,11 @@ class UltraEnhanceGlEffect(
             uniform float uLutToneTop;
             uniform vec4 uLutSatLow;
             uniform float uLutSatTop;
+            uniform sampler2D uLut3dTex;
+            uniform float uLut3dEnabled;
+            uniform float uLut3dSize;
+            uniform vec3 uLut3dDomainMin;
+            uniform vec3 uLut3dDomainMax;
             varying vec2 vTexSamplingCoord;
 
             const float PI = 3.14159265359;
@@ -265,6 +300,29 @@ class UltraEnhanceGlEffect(
                 return mix(c, graded, clamp(uLutIntensity, 0.0, 1.0));
             }
 
+            // Hardware-filtered 2D-atlas 3D .cube LUT lookup with manual blue-slice interpolation
+            vec3 applyCubeLut3D(vec3 c) {
+                vec3 domSpan = max(uLut3dDomainMax - uLut3dDomainMin, vec3(0.0001));
+                vec3 normC = clamp((c - uLut3dDomainMin) / domSpan, 0.0, 1.0);
+                float size = max(uLut3dSize, 2.0);
+                float maxIdx = size - 1.0;
+                float bluePos = normC.b * maxIdx;
+                float bSlice0 = floor(bluePos);
+                float bSlice1 = min(bSlice0 + 1.0, maxIdx);
+                float bFrac = bluePos - bSlice0;
+
+                float atlasW = size * size;
+                float xInner = normC.r * maxIdx + 0.5;
+                float vCoord = (normC.g * maxIdx + 0.5) / size;
+                float u0 = (bSlice0 * size + xInner) / atlasW;
+                float u1 = (bSlice1 * size + xInner) / atlasW;
+
+                vec3 sample0 = texture2D(uLut3dTex, vec2(u0, vCoord)).rgb;
+                vec3 sample1 = texture2D(uLut3dTex, vec2(u1, vCoord)).rgb;
+                vec3 graded = mix(sample0, sample1, bFrac);
+                return mix(c, graded, clamp(uLutIntensity, 0.0, 1.0));
+            }
+
             void main() {
                 // Convert OpenGL bottom-up UV to intuitive top-down coordinates
                 vec2 td = vec2(clamp(vTexSamplingCoord.x, 0.0, 1.0), 1.0 - clamp(vTexSamplingCoord.y, 0.0, 1.0));
@@ -419,8 +477,10 @@ class UltraEnhanceGlEffect(
                 color.b -= uWarmth * 0.16;
                 color = clamp(color, 0.0, 1.0);
 
-                // 5. Cinema LUT look transformation
-                if (uLutEnabled > 0.5 && uLutIntensity > 0.005) {
+                // 5. Cinema LUT look transformation (true 3D .cube atlas takes precedence over parametric matrix)
+                if (uLut3dEnabled > 0.5 && uLutIntensity > 0.005) {
+                    color = applyCubeLut3D(color);
+                } else if (uLutEnabled > 0.5 && uLutIntensity > 0.005) {
                     color = applyCinemaLut(color);
                 }
 
@@ -473,6 +533,10 @@ private class UltraEnhanceShaderProgram(
     private var temporalHistoryWidth: Int = 0
     private var temporalHistoryHeight: Int = 0
     private var hasTemporalHistory: Boolean = false
+
+    private val activeCubeLut = config.activeCubeLut
+    private var cubeLutTexId: Int = 0
+    private var cubeLutUploadAttempted: Boolean = false
 
     private val savedFbo = IntArray(1)
     private val savedViewport = IntArray(4)
@@ -552,10 +616,27 @@ private class UltraEnhanceShaderProgram(
             glProgram.setFloatUniform("uBrightness", config.effectiveBrightness)
             glProgram.setFloatUniform("uWarmth", config.effectiveWarmth)
             val lutActive = config.isLutActive
+            val cubeLut = if (lutActive) ensureCubeLutTexture() else null
+            val useCubeLut = lutActive && cubeLut != null && cubeLutTexId != 0
             val lutParams = config.activeLutParams
             val tone = if (lutParams.toneCurve.size >= 5) lutParams.toneCurve else CinemaLutParams.IDENTITY_TONE_CURVE
             val satC = if (lutParams.saturationCurve.size >= 5) lutParams.saturationCurve else CinemaLutParams.IDENTITY_SAT_CURVE
-            glProgram.setFloatUniform("uLutEnabled", if (lutActive) 1f else 0f)
+            glProgram.setSamplerTexIdUniform(
+                "uLut3dTex",
+                if (useCubeLut) cubeLutTexId else inputTexId,
+                /* texUnitIndex = */ 2
+            )
+            glProgram.setFloatUniform("uLut3dEnabled", if (useCubeLut) 1f else 0f)
+            glProgram.setFloatUniform("uLut3dSize", if (useCubeLut) cubeLut!!.size.toFloat() else 2f)
+            glProgram.setFloatsUniform(
+                "uLut3dDomainMin",
+                if (useCubeLut) cubeLut!!.domainMin else floatArrayOf(0f, 0f, 0f)
+            )
+            glProgram.setFloatsUniform(
+                "uLut3dDomainMax",
+                if (useCubeLut) cubeLut!!.domainMax else floatArrayOf(1f, 1f, 1f)
+            )
+            glProgram.setFloatUniform("uLutEnabled", if (lutActive && !useCubeLut) 1f else 0f)
             glProgram.setFloatUniform("uLutIntensity", if (lutActive) config.effectiveLutIntensity else 0f)
             glProgram.setFloatsUniform("uLutRow0", lutParams.row0)
             glProgram.setFloatsUniform("uLutRow1", lutParams.row1)
@@ -846,9 +927,22 @@ private class UltraEnhanceShaderProgram(
         }
     }
 
+    private fun ensureCubeLutTexture(): com.example.model.CubeLut3D? {
+        val lut = activeCubeLut ?: return null
+        if (cubeLutTexId != 0) return lut
+        if (cubeLutUploadAttempted) return null
+        cubeLutUploadAttempted = true
+        cubeLutTexId = UltraEnhanceGlEffect.uploadCubeLutAtlasTexture(lut)
+        return if (cubeLutTexId != 0) lut else null
+    }
+
     override fun release() {
         super.release()
         releaseTemporalHistoryResources()
+        if (cubeLutTexId != 0) {
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(cubeLutTexId), 0) }
+            cubeLutTexId = 0
+        }
         runCatching {
             analysisProgram?.delete()
             analysisProgram = null

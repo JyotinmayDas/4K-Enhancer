@@ -120,6 +120,32 @@ enum class ExportAudioCodec(
 }
 
 /**
+ * Output video encoder codec selectable in the export configuration dialog prior to rendering.
+ */
+enum class ExportVideoCodec(
+    val label: String,
+    val shortLabel: String,
+    val mimeType: String,
+    val subtitle: String,
+    val bitrateEfficiencyNote: String
+) {
+    H264(
+        label = "H.264",
+        shortLabel = "H.264",
+        mimeType = "video/avc",
+        subtitle = "AVC • Universal playback & fast encode",
+        bitrateEfficiencyNote = "Best compatibility across all players & editors"
+    ),
+    H265(
+        label = "H.265 / HEVC",
+        shortLabel = "HEVC",
+        mimeType = "video/hevc",
+        subtitle = "HEVC • High efficiency, sharper at lower Mbps",
+        bitrateEfficiencyNote = "Matches H.264 detail at ~35% lower bitrate"
+    )
+}
+
+/**
  * Output container format selected in the custom export configuration dialog prior to saving.
  */
 enum class ExportContainerFormat(
@@ -170,6 +196,28 @@ enum class ExportContainerFormat(
                 ExportAudioCodec.AAC to "Audio switched to AAC — MP4 supports AAC (use MKV for PCM)."
             } else {
                 currentAudio to null
+            }
+        }
+
+        fun resolveWithVideoCodecSelection(
+            currentContainer: ExportContainerFormat,
+            desiredVideo: ExportVideoCodec
+        ): Pair<ExportContainerFormat, String?> {
+            return if (desiredVideo == ExportVideoCodec.H265 && currentContainer != MP4) {
+                MP4 to "Container switched to MP4 — H.265/HEVC export uses native MP4 muxing."
+            } else {
+                currentContainer to null
+            }
+        }
+
+        fun resolveVideoWithContainerSelection(
+            desiredContainer: ExportContainerFormat,
+            currentVideo: ExportVideoCodec
+        ): Pair<ExportVideoCodec, String?> {
+            return if (desiredContainer == MKV && currentVideo == ExportVideoCodec.H265) {
+                ExportVideoCodec.H264 to "Encoder switched to H.264 — built-in MKV muxer supports H.264 (use MP4 for HEVC)."
+            } else {
+                currentVideo to null
             }
         }
 
@@ -239,6 +287,31 @@ enum class ExportFrameRate(
 
     val frameIntervalUs: Long
         get() = (1_000_000L / fps.toLong()).coerceAtLeast(1L)
+}
+
+/**
+ * Algorithm used to synthesize intermediate frames when upscaling frame rate (e.g., 24/30 → 60/120 FPS).
+ */
+enum class FrameInterpolationMode(
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    BLEND(
+        label = "Frame Blend",
+        shortLabel = "Blend",
+        subtitle = "Fast cross-dissolve"
+    ),
+    OPTICAL_FLOW(
+        label = "Optical Flow",
+        shortLabel = "Flow",
+        subtitle = "On-device motion vectors"
+    ),
+    OPTICAL_FLOW_HQ(
+        label = "Optical Flow HQ",
+        shortLabel = "Flow HQ",
+        subtitle = "Bidirectional • Ultra smooth"
+    )
 }
 
 /**
@@ -724,6 +797,66 @@ enum class VocalClarityMode(
 }
 
 /**
+ * One-tap audio cleanup profiles combining 4-band background noise reduction,
+ * automatic loudness normalization, and vocal clarity EQ for enhanced videos.
+ */
+enum class AudioCleanupPreset(
+    val label: String,
+    val subtitle: String,
+    val denoiseMode: AudioDenoiseMode,
+    val normalizationMode: AudioNormalizationMode,
+    val vocalClarityMode: VocalClarityMode
+) {
+    ORIGINAL(
+        label = "Off",
+        subtitle = "Original",
+        denoiseMode = AudioDenoiseMode.OFF,
+        normalizationMode = AudioNormalizationMode.OFF,
+        vocalClarityMode = VocalClarityMode.OFF
+    ),
+    CLEAN_SPEECH(
+        label = "Speech",
+        subtitle = "Clear voice",
+        denoiseMode = AudioDenoiseMode.BALANCED,
+        normalizationMode = AudioNormalizationMode.STANDARD,
+        vocalClarityMode = VocalClarityMode.NATURAL
+    ),
+    OUTDOOR_WIND(
+        label = "Outdoor",
+        subtitle = "Wind & hiss",
+        denoiseMode = AudioDenoiseMode.STUDIO,
+        normalizationMode = AudioNormalizationMode.STANDARD,
+        vocalClarityMode = VocalClarityMode.CRISP
+    ),
+    PODCAST_LOUD(
+        label = "Broadcast",
+        subtitle = "-10 dB loud",
+        denoiseMode = AudioDenoiseMode.BALANCED,
+        normalizationMode = AudioNormalizationMode.LOUD,
+        vocalClarityMode = VocalClarityMode.BROADCAST
+    );
+
+    fun applyTo(config: EnhancementConfig): EnhancementConfig = config.copy(
+        preserveAudio = true,
+        audioDenoise = denoiseMode,
+        audioNormalization = normalizationMode,
+        vocalClarity = vocalClarityMode,
+        audioGainDb = 0f
+    )
+
+    fun matches(config: EnhancementConfig): Boolean =
+        config.audioDenoise == denoiseMode &&
+            config.audioNormalization == normalizationMode &&
+            config.vocalClarity == vocalClarityMode &&
+            kotlin.math.abs(config.audioGainDb) < 0.25f
+
+    companion object {
+        fun matchConfig(config: EnhancementConfig): AudioCleanupPreset? =
+            entries.firstOrNull { it.matches(config) }
+    }
+}
+
+/**
  * FFmpeg 'deshake'-style video stabilization intensity profiles.
  * Controls trajectory smoothing, max jitter compensation range, and border-safe crop zoom.
  */
@@ -906,8 +1039,13 @@ data class CustomCinemaLutPreset(
     val name: String,
     val tagline: String = "Custom 3D LUT",
     val params: CinemaLutParams,
-    val createdAtMs: Long = 0L
-)
+    val createdAtMs: Long = 0L,
+    val cubeFilePath: String? = null,
+    val cubeSize: Int = 0
+) {
+    val isCubeLut: Boolean
+        get() = !cubeFilePath.isNullOrBlank() && cubeSize >= 2
+}
 
 enum class CinemaLutPreset(
     val label: String,
@@ -1285,6 +1423,26 @@ object CinemaLutEngine {
         }
         return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
+
+    /**
+     * Applies either an imported `.cube` 3D LUT or a parametric [CustomCinemaLutPreset] to [source].
+     */
+    fun applyCustomLutToBitmap(
+        source: Bitmap,
+        preset: CustomCinemaLutPreset,
+        intensity: Float
+    ): Bitmap {
+        val cubeLut = if (preset.isCubeLut) {
+            CubeLutRegistry.getOrLoad(preset.cubeFilePath, preset.name)
+        } else {
+            null
+        }
+        return if (cubeLut != null) {
+            cubeLut.applyToBitmap(source, intensity)
+        } else {
+            applyLutToBitmap(source, preset.params, intensity)
+        }
+    }
 }
 
 /**
@@ -1375,8 +1533,10 @@ data class EnhancementConfig(
     val customBitrateMbps: Float? = null,
     val exportAudioCodec: ExportAudioCodec = ExportAudioCodec.AAC,
     val exportContainerFormat: ExportContainerFormat = ExportContainerFormat.MP4,
+    val exportVideoCodec: ExportVideoCodec = ExportVideoCodec.H264,
     val hardwareMode: OfflineHardwareMode = OfflineHardwareMode.GPU,
     val targetFrameRate: ExportFrameRate = ExportFrameRate.FPS_30,
+    val frameInterpolationMode: FrameInterpolationMode = FrameInterpolationMode.OPTICAL_FLOW,
     val preserveAudio: Boolean = true,
     val performanceMode: PerformanceMode = PerformanceMode.BALANCED,
     val powerSaveMode: Boolean = false,
@@ -1415,6 +1575,13 @@ data class EnhancementConfig(
             ExportContainerFormat.MKV
         } else {
             exportContainerFormat
+        }
+
+    fun effectiveExportVideoCodec(): ExportVideoCodec =
+        if (effectiveExportContainer() == ExportContainerFormat.MKV) {
+            ExportVideoCodec.H264
+        } else {
+            exportVideoCodec
         }
 
     fun estimatedAudioBitrateBps(hasAudio: Boolean): Long =
@@ -1493,6 +1660,13 @@ data class EnhancementConfig(
 
     val activeLutParams: CinemaLutParams
         get() = activeCustomLut?.params ?: cinemaLut.params
+
+    val activeCubeLut: CubeLut3D?
+        get() {
+            val custom = activeCustomLut ?: return null
+            if (!custom.isCubeLut) return null
+            return CubeLutRegistry.getOrLoad(custom.cubeFilePath, custom.name)
+        }
 
     val activeLutLabel: String
         get() = activeCustomLut?.name ?: cinemaLut.label
@@ -1582,6 +1756,9 @@ data class EnhancementConfig(
         if (isLutActive) {
             add("LUT $activeLutLabel")
         }
+        ColorGradingPreset.matchConfig(this@EnhancementConfig)?.let { grade ->
+            add("Grade ${grade.label}")
+        }
         if (!preserveAudio) {
             add("Muted")
         } else {
@@ -1604,6 +1781,12 @@ data class EnhancementConfig(
         }
         if (targetFrameRate != ExportFrameRate.FPS_30) {
             add(targetFrameRate.label)
+            if (frameInterpolationMode != FrameInterpolationMode.BLEND) {
+                add(frameInterpolationMode.label)
+            }
+        }
+        if (effectiveExportVideoCodec() == ExportVideoCodec.H265) {
+            add("HEVC")
         }
         if (metadataEdit.hasAnyMetadata) add("Tags")
     }
@@ -2023,6 +2206,99 @@ enum class EnhancementPresetProfile(
 
     companion object {
         fun matchConfig(config: EnhancementConfig): EnhancementPresetProfile? =
+            entries.firstOrNull { it.matches(config) }
+    }
+}
+
+/**
+ * One-tap cinematic color grading presets (Cinematic, Warm, Cool, Vivid) applied inside the
+ * Edit → Adjust color tab and Enhancement Filters panel without altering non-color edits.
+ */
+enum class ColorGradingPreset(
+    val label: String,
+    val subtitle: String,
+    val contrastDelta: Float,
+    val saturationDelta: Float,
+    val brightnessDelta: Float,
+    val warmthDelta: Float,
+    val cinemaLut: CinemaLutPreset,
+    val cinemaLutIntensity: Float,
+    val swatchColors: List<Long>
+) {
+    CINEMATIC(
+        label = "Cinematic",
+        subtitle = "Film depth & teal-amber",
+        contrastDelta = 0.16f,
+        saturationDelta = -0.04f,
+        brightnessDelta = -0.02f,
+        warmthDelta = 0.04f,
+        cinemaLut = CinemaLutPreset.TEAL_ORANGE,
+        cinemaLutIntensity = 0.65f,
+        swatchColors = listOf(0xFF0E4D64L, 0xFF26A69AL, 0xFFE59852L)
+    ),
+    WARM(
+        label = "Warm",
+        subtitle = "Golden sunlit tone",
+        contrastDelta = 0.06f,
+        saturationDelta = 0.10f,
+        brightnessDelta = 0.03f,
+        warmthDelta = 0.22f,
+        cinemaLut = CinemaLutPreset.GOLDEN_HOUR,
+        cinemaLutIntensity = 0.45f,
+        swatchColors = listOf(0xFF7C3F1CL, 0xFFE58E35L, 0xFFFFD580L)
+    ),
+    COOL(
+        label = "Cool",
+        subtitle = "Crisp steel blue",
+        contrastDelta = 0.08f,
+        saturationDelta = -0.02f,
+        brightnessDelta = 0.02f,
+        warmthDelta = -0.22f,
+        cinemaLut = CinemaLutPreset.NONE,
+        cinemaLutIntensity = 0f,
+        swatchColors = listOf(0xFF1D3557L, 0xFF457B9DL, 0xFF90E0EFL)
+    ),
+    VIVID(
+        label = "Vivid",
+        subtitle = "Bold punchy color",
+        contrastDelta = 0.18f,
+        saturationDelta = 0.34f,
+        brightnessDelta = 0.04f,
+        warmthDelta = 0.02f,
+        cinemaLut = CinemaLutPreset.NONE,
+        cinemaLutIntensity = 0f,
+        swatchColors = listOf(0xFF00C853L, 0xFF00E5FFL, 0xFFFF4081L)
+    );
+
+    /**
+     * Applies this color grade onto [base] while preserving upscaling, sharpening, denoising,
+     * trim, crop, speed, audio, and export settings.
+     */
+    fun applyTo(base: EnhancementConfig): EnhancementConfig = base.copy(
+        contrastDelta = contrastDelta,
+        saturationDelta = saturationDelta,
+        brightnessDelta = brightnessDelta,
+        warmthDelta = warmthDelta,
+        cinemaLut = cinemaLut,
+        activeCustomLut = null,
+        cinemaLutIntensity = cinemaLutIntensity
+    )
+
+    fun matches(config: EnhancementConfig): Boolean {
+        val eps = 0.015f
+        val lutMatches = config.activeCustomLut == null &&
+            config.cinemaLut == cinemaLut &&
+            (cinemaLut == CinemaLutPreset.NONE ||
+                kotlin.math.abs(config.cinemaLutIntensity - cinemaLutIntensity) <= 0.03f)
+        return lutMatches &&
+            kotlin.math.abs(config.contrastDelta - contrastDelta) <= eps &&
+            kotlin.math.abs(config.saturationDelta - saturationDelta) <= eps &&
+            kotlin.math.abs(config.brightnessDelta - brightnessDelta) <= eps &&
+            kotlin.math.abs(config.warmthDelta - warmthDelta) <= eps
+    }
+
+    companion object {
+        fun matchConfig(config: EnhancementConfig): ColorGradingPreset? =
             entries.firstOrNull { it.matches(config) }
     }
 }

@@ -27,6 +27,7 @@ import com.example.model.CinemaLutEngine
 import com.example.model.EnhancementConfig
 import com.example.model.ExportAudioCodec
 import com.example.model.ExportContainerFormat
+import com.example.model.FrameInterpolationMode
 import com.example.model.FramePacingMath
 import com.example.model.HardwareComputeCapabilities
 import com.example.model.OfflineHardwareMode
@@ -449,8 +450,10 @@ object OfflineCpuRamVideoProcessor {
                 start()
             }
 
-            // Pick a verified supported YUV420 color format for the H.264 encoder
-            val (selectedEncoder, selectedColorFormat, isSemiPlanar) = createSafeAvcEncoder(
+            // Pick a verified supported YUV420 color format for the selected video encoder (H.264 or H.265/HEVC)
+            val requestedVideoCodec = config.effectiveExportVideoCodec()
+            val (selectedEncoder, selectedColorFormat, isSemiPlanar) = createSafeVideoEncoder(
+                preferredMimeType = requestedVideoCodec.mimeType,
                 width = safeOutW,
                 height = safeOutH,
                 bitrate = targetBitrate,
@@ -671,6 +674,19 @@ object OfflineCpuRamVideoProcessor {
                                 if (slot.ptsUs - nextOutPtsUs > 1_500_000L) {
                                     nextOutPtsUs = slot.ptsUs
                                 }
+                                val useOpticalFlow = config.frameInterpolationMode != FrameInterpolationMode.BLEND
+                                var pairFlow: OpticalFlowField? = null
+                                val flowW = if (config.frameInterpolationMode == FrameInterpolationMode.OPTICAL_FLOW_HQ) {
+                                    OpticalFlowEstimator.HQ_GRID_WIDTH
+                                } else {
+                                    OpticalFlowEstimator.STANDARD_GRID_WIDTH
+                                }
+                                val flowH = if (config.frameInterpolationMode == FrameInterpolationMode.OPTICAL_FLOW_HQ) {
+                                    OpticalFlowEstimator.HQ_GRID_HEIGHT
+                                } else {
+                                    OpticalFlowEstimator.STANDARD_GRID_HEIGHT
+                                }
+
                                 while (nextOutPtsUs <= slot.ptsUs && !isCancelled()) {
                                     val alpha = FramePacingMath.computeInterpolationAlpha(
                                         targetPtsUs = nextOutPtsUs,
@@ -681,6 +697,34 @@ object OfflineCpuRamVideoProcessor {
                                         feedArgbToEncoder(prev.pixels, nextOutPtsUs)
                                     } else if (alpha >= 0.98f) {
                                         feedArgbToEncoder(slot.pixels, nextOutPtsUs)
+                                    } else if (useOpticalFlow) {
+                                        val flow = pairFlow ?: run {
+                                            val prevLuma = OpticalFlowEstimator.extractLumaGrid(
+                                                prev.pixels, safeOutW, safeOutH, flowW, flowH
+                                            )
+                                            val currLuma = OpticalFlowEstimator.extractLumaGrid(
+                                                slot.pixels, safeOutW, safeOutH, flowW, flowH
+                                            )
+                                            OpticalFlowEstimator.estimateMotionField(
+                                                prevLuma = prevLuma,
+                                                currLuma = currLuma,
+                                                gridWidth = flowW,
+                                                gridHeight = flowH,
+                                                mode = config.frameInterpolationMode
+                                            ).also { pairFlow = it }
+                                        }
+                                        OpticalFlowEstimator.warpAndBlendFramesParallel(
+                                            prevPixels = prev.pixels,
+                                            currPixels = slot.pixels,
+                                            width = safeOutW,
+                                            height = safeOutH,
+                                            flow = flow,
+                                            alpha = alpha,
+                                            dstPixels = blendPixels,
+                                            workerCount = workerCount,
+                                            workerDispatcher = workerDispatcher
+                                        )
+                                        feedArgbToEncoder(blendPixels, nextOutPtsUs)
                                     } else {
                                         blendArgbFramesParallel(
                                             a = prev.pixels,
@@ -700,10 +744,13 @@ object OfflineCpuRamVideoProcessor {
                             val pct = ((outPtsUs.toDouble() / expectedOutDurationUs.toDouble()) * 100.0)
                                 .roundToInt()
                                 .coerceIn(1, 99)
+                            val flowTag = if (config.frameInterpolationMode != FrameInterpolationMode.BLEND && targetFps >= 60) {
+                                " • ${config.frameInterpolationMode.shortLabel}"
+                            } else ""
                             val detail = if (isRamMode) {
-                                "RAM Ring (${ramPool.slotCount}F) • Frame #$encodedFramesCount @ $targetFps FPS"
+                                "RAM Ring (${ramPool.slotCount}F)$flowTag • Frame #$encodedFramesCount @ $targetFps FPS"
                             } else {
-                                "CPU (${powerProfile.workerThreadCount}T) • Frame #$encodedFramesCount @ $targetFps FPS"
+                                "CPU (${powerProfile.workerThreadCount}T)$flowTag • Frame #$encodedFramesCount @ $targetFps FPS"
                             }
                             onVideoProgress(pct, detail)
 
@@ -847,12 +894,14 @@ object OfflineCpuRamVideoProcessor {
         val isSemiPlanar: Boolean
     )
 
-    private fun createSafeAvcEncoder(
+    private fun createSafeVideoEncoder(
+        preferredMimeType: String,
         width: Int,
         height: Int,
         bitrate: Int,
         targetFps: Int
     ): SafeEncoderSelection {
+        val candidateMimes = listOf(preferredMimeType, MediaFormat.MIMETYPE_VIDEO_AVC).distinct()
         val candidateFormats = intArrayOf(
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
@@ -862,31 +911,33 @@ object OfflineCpuRamVideoProcessor {
         val safeFpsList = listOf(min(targetFps, 60), 30).distinct()
 
         var lastError: Throwable? = null
-        for (fps in safeFpsList) {
-            for (br in safeBitrates) {
-                for (cf in candidateFormats) {
-                    var codec: MediaCodec? = null
-                    try {
-                        val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                            setInteger(MediaFormat.KEY_BIT_RATE, br)
-                            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                            setInteger(MediaFormat.KEY_COLOR_FORMAT, cf)
+        for (mime in candidateMimes) {
+            for (fps in safeFpsList) {
+                for (br in safeBitrates) {
+                    for (cf in candidateFormats) {
+                        var codec: MediaCodec? = null
+                        try {
+                            val fmt = MediaFormat.createVideoFormat(mime, width, height).apply {
+                                setInteger(MediaFormat.KEY_BIT_RATE, br)
+                                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                                setInteger(MediaFormat.KEY_COLOR_FORMAT, cf)
+                            }
+                            codec = MediaCodec.createEncoderByType(mime)
+                            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                            codec.start()
+                            val semi = cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                            return SafeEncoderSelection(codec, cf, semi)
+                        } catch (t: Throwable) {
+                            lastError = t
+                            runCatching { codec?.release() }
                         }
-                        codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                        codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                        codec.start()
-                        val semi = cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-                        return SafeEncoderSelection(codec, cf, semi)
-                    } catch (t: Throwable) {
-                        lastError = t
-                        runCatching { codec?.release() }
                     }
                 }
             }
         }
         throw IllegalStateException(
-            "Unable to initialize H.264 encoder for ${width}x${height}: ${lastError?.localizedMessage}",
+            "Unable to initialize video encoder ($preferredMimeType / H.264) for ${width}x${height}: ${lastError?.localizedMessage}",
             lastError
         )
     }
@@ -998,6 +1049,7 @@ object OfflineCpuRamVideoProcessor {
         val warmth = config.effectiveWarmth
         val lutActive = config.isLutActive
         val lutParams = config.activeLutParams
+        val cubeLut = if (lutActive) config.activeCubeLut else null
         val lutIntensity = config.effectiveLutIntensity
         val needsColorGrade = abs(brightness) > 0.004f ||
             abs(contrast - 1f) > 0.004f ||
@@ -1096,7 +1148,11 @@ object OfflineCpuRamVideoProcessor {
                                 b = (luma + (b - luma) * saturation + warmthB).coerceIn(0f, 1f)
 
                                 if (lutActive) {
-                                    CinemaLutEngine.applyLutToRgb(r, g, b, lutParams, lutIntensity, lutRgb)
+                                    if (cubeLut != null) {
+                                        cubeLut.applyToRgb(r, g, b, lutIntensity, lutRgb)
+                                    } else {
+                                        CinemaLutEngine.applyLutToRgb(r, g, b, lutParams, lutIntensity, lutRgb)
+                                    }
                                     r = lutRgb[0]
                                     g = lutRgb[1]
                                     b = lutRgb[2]

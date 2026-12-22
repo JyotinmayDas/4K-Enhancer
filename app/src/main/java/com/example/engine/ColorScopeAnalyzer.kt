@@ -161,6 +161,7 @@ object ColorScopeAnalyzer {
         val warmth = if (applyGrading) config.effectiveWarmth else 0f
         val lutActive = applyGrading && config.isLutActive
         val lutParams = config.activeLutParams
+        val cubeLut = if (lutActive) config.activeCubeLut else null
         val lutIntensity = if (applyGrading) config.effectiveLutIntensity else 0f
         val lutOut = FloatArray(3)
 
@@ -187,7 +188,11 @@ object ColorScopeAnalyzer {
                     b = (lumaPre + (b - lumaPre) * saturation - warmth * 0.16f).coerceIn(0f, 1f)
 
                     if (lutActive) {
-                        CinemaLutEngine.applyLutToRgb(r, g, b, lutParams, lutIntensity, lutOut)
+                        if (cubeLut != null) {
+                            cubeLut.applyToRgb(r, g, b, lutIntensity, lutOut)
+                        } else {
+                            CinemaLutEngine.applyLutToRgb(r, g, b, lutParams, lutIntensity, lutOut)
+                        }
                         r = lutOut[0]
                         g = lutOut[1]
                         b = lutOut[2]

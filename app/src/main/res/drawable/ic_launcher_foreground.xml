@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_ultra_enhance_logo_1795974202195"
+        android:drawable="@drawable/ic_ultra_enhance_fg"
         android:gravity="center" />
 </layer-list>

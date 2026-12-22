@@ -388,37 +388,47 @@ object SingleFramePreviewRenderer {
 
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
 
-            // Pass 1: Geometrically aligned neutral Original (Before)
-            drawGlPass(
-                programId = programId,
-                texId = srcTexId,
-                prevTexId = if (prevTexId != 0) prevTexId else srcTexId,
-                hasPrevTemporal = false,
-                vertexBuffer = vertexBuffer,
-                sourceWidth = sourceBitmap.width,
-                sourceHeight = sourceBitmap.height,
-                config = config,
-                motionInfo = motionInfo,
-                neutralBeforePass = true
-            )
-            val beforeBitmap = readPixelsToBitmap(pixelBuffer, outputWidth, outputHeight)
+            val cubeLut = if (config.isLutActive) config.activeCubeLut else null
+            val lut3dTexId = if (cubeLut != null) UltraEnhanceGlEffect.uploadCubeLutAtlasTexture(cubeLut) else 0
+            try {
+                // Pass 1: Geometrically aligned neutral Original (Before)
+                drawGlPass(
+                    programId = programId,
+                    texId = srcTexId,
+                    prevTexId = if (prevTexId != 0) prevTexId else srcTexId,
+                    lut3dTexId = lut3dTexId,
+                    cubeLut = cubeLut,
+                    hasPrevTemporal = false,
+                    vertexBuffer = vertexBuffer,
+                    sourceWidth = sourceBitmap.width,
+                    sourceHeight = sourceBitmap.height,
+                    config = config,
+                    motionInfo = motionInfo,
+                    neutralBeforePass = true
+                )
+                val beforeBitmap = readPixelsToBitmap(pixelBuffer, outputWidth, outputHeight)
 
-            // Pass 2: Full UltraEnhanceGlEffect shader (After)
-            drawGlPass(
-                programId = programId,
-                texId = srcTexId,
-                prevTexId = if (prevTexId != 0) prevTexId else srcTexId,
-                hasPrevTemporal = hasPrevTemporal,
-                vertexBuffer = vertexBuffer,
-                sourceWidth = sourceBitmap.width,
-                sourceHeight = sourceBitmap.height,
-                config = config,
-                motionInfo = motionInfo,
-                neutralBeforePass = false
-            )
-            val afterBitmap = readPixelsToBitmap(pixelBuffer, outputWidth, outputHeight)
+                // Pass 2: Full UltraEnhanceGlEffect shader (After)
+                drawGlPass(
+                    programId = programId,
+                    texId = srcTexId,
+                    prevTexId = if (prevTexId != 0) prevTexId else srcTexId,
+                    lut3dTexId = lut3dTexId,
+                    cubeLut = cubeLut,
+                    hasPrevTemporal = hasPrevTemporal,
+                    vertexBuffer = vertexBuffer,
+                    sourceWidth = sourceBitmap.width,
+                    sourceHeight = sourceBitmap.height,
+                    config = config,
+                    motionInfo = motionInfo,
+                    neutralBeforePass = false
+                )
+                val afterBitmap = readPixelsToBitmap(pixelBuffer, outputWidth, outputHeight)
 
-            return beforeBitmap to afterBitmap
+                return beforeBitmap to afterBitmap
+            } finally {
+                if (lut3dTexId != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(lut3dTexId), 0) }
+            }
         } finally {
             flippedUpload?.let { if (!it.isRecycled) it.recycle() }
             flippedPrevUpload?.let { if (!it.isRecycled) it.recycle() }
@@ -444,6 +454,8 @@ object SingleFramePreviewRenderer {
         programId: Int,
         texId: Int,
         prevTexId: Int,
+        lut3dTexId: Int,
+        cubeLut: com.example.model.CubeLut3D?,
         hasPrevTemporal: Boolean,
         vertexBuffer: FloatBuffer,
         sourceWidth: Int,
@@ -464,6 +476,10 @@ object SingleFramePreviewRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prevTexId)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(programId, "uTemporalPrevTex"), 1)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (lut3dTexId != 0) lut3dTexId else texId)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(programId, "uLut3dTex"), 2)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
 
         val crop = config.cropRect
@@ -495,6 +511,10 @@ object SingleFramePreviewRenderer {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uSaturation"), 1f)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBrightness"), 0f)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uWarmth"), 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLut3dEnabled"), 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLut3dSize"), 2f)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLut3dDomainMin"), 0f, 0f, 0f)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLut3dDomainMax"), 1f, 1f, 1f)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLutEnabled"), 0f)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLutIntensity"), 0f)
             GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLutRow0"), 1f, 0f, 0f)
@@ -523,10 +543,17 @@ object SingleFramePreviewRenderer {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBrightness"), config.effectiveBrightness)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uWarmth"), config.effectiveWarmth)
             val lutActive = config.isLutActive
+            val useCubeLut = lutActive && cubeLut != null && lut3dTexId != 0
             val p = config.activeLutParams
             val tone = if (p.toneCurve.size >= 5) p.toneCurve else CinemaLutParams.IDENTITY_TONE_CURVE
             val satC = if (p.saturationCurve.size >= 5) p.saturationCurve else CinemaLutParams.IDENTITY_SAT_CURVE
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLutEnabled"), if (lutActive) 1f else 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLut3dEnabled"), if (useCubeLut) 1f else 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLut3dSize"), if (useCubeLut) cubeLut!!.size.toFloat() else 2f)
+            val dMin = if (useCubeLut) cubeLut!!.domainMin else floatArrayOf(0f, 0f, 0f)
+            val dMax = if (useCubeLut) cubeLut!!.domainMax else floatArrayOf(1f, 1f, 1f)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLut3dDomainMin"), dMin[0], dMin[1], dMin[2])
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLut3dDomainMax"), dMax[0], dMax[1], dMax[2])
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLutEnabled"), if (lutActive && !useCubeLut) 1f else 0f)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uLutIntensity"), if (lutActive) config.effectiveLutIntensity else 0f)
             GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLutRow0"), p.row0[0], p.row0[1], p.row0[2])
             GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uLutRow1"), p.row1[0], p.row1[1], p.row1[2])
@@ -675,6 +702,7 @@ object SingleFramePreviewRenderer {
         val warmth = config.effectiveWarmth
         val lutActive = config.isLutActive
         val lutParams = config.activeLutParams
+        val cubeLut = if (lutActive) config.activeCubeLut else null
         val lutIntensity = config.effectiveLutIntensity
         val lutRgb = FloatArray(3)
 
@@ -736,7 +764,11 @@ object SingleFramePreviewRenderer {
                 b = (luma + (b - luma) * saturation - warmth * 0.16f).coerceIn(0f, 1f)
 
                 if (lutActive) {
-                    CinemaLutEngine.applyLutToRgb(r, g, b, lutParams, lutIntensity, lutRgb)
+                    if (cubeLut != null) {
+                        cubeLut.applyToRgb(r, g, b, lutIntensity, lutRgb)
+                    } else {
+                        CinemaLutEngine.applyLutToRgb(r, g, b, lutParams, lutIntensity, lutRgb)
+                    }
                     r = lutRgb[0]
                     g = lutRgb[1]
                     b = lutRgb[2]
